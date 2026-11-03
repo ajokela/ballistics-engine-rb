@@ -49,3 +49,6 @@ jobs:
 
       - name: Station presence test (typed temperature and pressure fly as typed)
         run: ruby test/station_presence.rb
+
+      - name: Humidity test (percent unit, engine validation surfaces as RuntimeError)
+        run: ruby test/humidity.rb
