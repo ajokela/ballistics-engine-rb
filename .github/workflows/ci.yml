@@ -39,6 +39,10 @@ jobs:
         run: gem build ballistics-engine.gemspec
 
       - name: Install gem (compiles the rb-sys extension)
+        # setup-ruby's prebuilt Ruby 3.2.11 headers expect `bool` from the compiler (C23), while
+        # the runner's clang 18 parses them as C17; include stdbool.h so bindgen can read them.
+        env:
+          BINDGEN_EXTRA_CLANG_ARGS: "-include stdbool.h"
         run: gem install ./ballistics-engine-*.gem
 
       - name: Smoke + directional-Coriolis test
