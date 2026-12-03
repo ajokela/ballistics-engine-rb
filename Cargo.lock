@@ -28,9 +28,9 @@ checksum = "c08606f8c3cbf4ce6ec8e28fb0014a2c086708fe954eaa885384a6165172e7e8"
 
 [[package]]
 name = "ballistics-engine"
-version = "0.50.1"
+version = "0.51.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b32b78bf5daf989f43ce944637c1c31a0bfcaf75410bf3ad9d2aeaf09958f97b"
+checksum = "f3f2b07e8c79841f0105304b1495c7c21a58f48438b54a99561aff124725825f"
 dependencies = [
  "getrandom",
  "js-sys",
@@ -50,7 +50,7 @@ dependencies = [
 
 [[package]]
 name = "ballistics_engine_rb"
-version = "0.50.1"
+version = "0.51.0"
 dependencies = [
  "ballistics-engine",
  "magnus",
