@@ -376,17 +376,25 @@ fn solve_trajectory(ruby: &magnus::Ruby, h: RHash) -> Result<RHash, Error> {
 }
 
 /// Solve for the launch angle that zeroes at a target distance.
+///
+/// `target_height_inches` is an OFFSET from the line of sight, positive up. 0 (the default)
+/// zeroes on the line of sight, as the CLI's `ballistics zero` does; the bore line is one
+/// sight height below it.
 fn calculate_zero_angle(ruby: &magnus::Ruby, h: RHash) -> Result<RHash, Error> {
     let inputs = build_inputs(ruby, &h)?;
     let target_yd: f64 = h.fetch("target_distance_yards")?;
-    let target_h_in: f64 = h.lookup2("target_height_inches", 0.0)?;
+    let target_offset_in: f64 = h.lookup2("target_height_inches", 0.0)?;
+    // The engine takes an ABSOLUTE height in the sight-line frame (bore at muzzle_height, line
+    // of sight at muzzle_height + sight_height); the hash value is an offset from the line of sight.
+    let target_height_m =
+        inputs.muzzle_height + inputs.sight_height + target_offset_in * INCHES_TO_METERS;
     let wind = build_wind(&h)?;
     let (atmosphere, presence) = build_atmosphere(&h)?;
 
     let rad = calculate_zero_angle_with_station_presence(
         inputs,
         target_yd * YARDS_TO_METERS,
-        target_h_in * INCHES_TO_METERS,
+        target_height_m,
         wind,
         atmosphere,
         presence,

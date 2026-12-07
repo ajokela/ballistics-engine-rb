@@ -215,6 +215,8 @@ what this build can actually run.
 
 Same bullet keys as `solve`, plus **required** `target_distance_yards` (and optional
 `target_height_inches`, `wind`, `atmosphere`; atmosphere readings work as for `solve`).
+`target_height_inches` is an offset from the line of sight, positive up; 0 (the default)
+zeroes on the line of sight, as the CLI's `ballistics zero` does.
 Returns `zero_angle_radians`, `zero_angle_degrees`, `zero_angle_moa`. Raises on
 non-convergence.
 

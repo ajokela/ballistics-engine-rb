@@ -124,5 +124,32 @@ else
   puts "skip: explicit \"none\" check needs engine 0.49.0 or later (this build links #{engine_version})"
 end
 
+# Zero on the line of sight: a target height of 0 (the default) is the line of sight, as in the
+# CLI's `ballistics zero` (0.51.0: G1 1.1688232421875002 mrad, G7 1.13677978515625 mrad, and
+# 1.5533447265625002 mrad for G7 with a +1.5 in offset). The bore line is one sight height lower.
+zero_load = {
+  "bc" => 0.262,
+  "bullet_weight_grains" => 175.0,
+  "muzzle_velocity_fps" => 2650.0,
+  "bullet_diameter_inches" => 0.308,
+  "bullet_length_inches" => 1.2,
+  "sight_height_inches" => 1.5,
+  "zero_distance_yards" => 100.0,
+  "target_distance_yards" => 100.0
+}
+{ "G1" => [1.1688232421875002e-3, 0.06696863877414103],
+  "G7" => [1.13677978515625e-3, 0.06513268392524159] }.each do |model, (rad, deg)|
+  z = BallisticsEngine.calculate_zero_angle(zero_load.merge("drag_model" => model))
+  failures += check((z["zero_angle_radians"] - rad).abs < 1e-9,
+                    "zero #{model} default zeroes on the line of sight (#{z['zero_angle_radians']} rad)")
+  failures += check((z["zero_angle_degrees"] - deg).abs < 1e-7,
+                    "zero #{model} degrees (#{z['zero_angle_degrees']})")
+end
+up = BallisticsEngine.calculate_zero_angle(
+  zero_load.merge("drag_model" => "G7", "target_height_inches" => 1.5)
+)["zero_angle_radians"]
+failures += check((up - 1.5533447265625002e-3).abs < 1e-9 && up > 1.13677978515625e-3,
+                  "zero G7 with a +1.5 in offset is steeper (#{up} rad)")
+
 puts(failures.zero? ? "\nALL CHECKS PASSED" : "\n#{failures} CHECK(S) FAILED")
 exit(failures.zero? ? 0 : 1)
