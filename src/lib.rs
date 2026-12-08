@@ -559,8 +559,8 @@ fn build_inputs(ruby: &magnus::Ruby, h: &RHash) -> Result<BallisticInputs, Error
 /// The zero `auto_zero` flies: the rifle's zero on a level range, as the CLI's and the
 /// browser terminal's `--auto-zero` solve it (MBA-1384). The shot's slope, cant and Coriolis
 /// belong to the shot, not to the zero: the zero is solved with them off, then the shot flies
-/// with them at that angle. (The engine's zero search already levels slope and cant; before
-/// 0.52.0 Coriolis stayed on in the zero.) Returns the elevation angle and the azimuth bias a
+/// with them at that angle. (The engine's zero search levels slope and cant, and from engine
+/// 0.52.0 it leaves Coriolis out too; before 0.52.0 Coriolis stayed on in the zero.) Returns the elevation angle and the azimuth bias a
 /// horizontal zero offset adds.
 fn level_range_zero(
     ruby: &Ruby,
@@ -743,9 +743,9 @@ fn solve_trajectory(ruby: &magnus::Ruby, h: RHash) -> Result<RHash, Error> {
 /// zeroes on the line of sight, as the CLI's `ballistics zero` does; the bore line is one
 /// sight height below it.
 ///
-/// It zeroes the shot as given, in its `wind` and `atmosphere`. Unlike `auto_zero` it keeps
-/// the shot's Coriolis on (slope and cant are levelled by the engine's zero search either
-/// way); the CLI's `zero` takes no slope, cant, Coriolis or wind to compare with. It reads no
+/// It zeroes the shot in its `wind` and `atmosphere`, leaving out its slope, cant and
+/// Coriolis as `auto_zero` does: the engine's zero search levels slope and cant and, from
+/// engine 0.52.0, flies its trials without Coriolis (0.51.1 kept Coriolis on). It reads no
 /// `muzzle_angle_degrees` (it solves the angle), no `wind_segments` (the zero is solved in the
 /// constant `wind`, as `auto_zero`'s is) and no `max_range_yards`, `time_step_seconds` or
 /// sampling keys; a key it does not read is named in a warning.

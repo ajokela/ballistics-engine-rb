@@ -66,16 +66,16 @@ STILL = { "num_simulations" => 3, "velocity_std_dev_fps" => 0.0, "angle_std_dev_
 #    value 'foo' for '--wind-shear-model <WIND_SHEAR_MODEL>' [possible values: none,
 #    logarithmic, power_law, ekman_spiral, custom_layers]). Before 0.52.0 the name went to the
 #    solver as given, which flew a kebab-case alias, another letter case or a typo as the power
-#    law. A shot lofted 5 degrees climbs to where the models differ.
+#    law. A shot lofted 5 degrees climbs to where the models differ. Engine 0.52.0 applies no
+#    Ekman spiral or custom layers, so with shear on it refuses those two models by name: an
+#    alias of either reaches that refusal under its canonical name.
 shear = CLI_FLIGHT.merge("enable_wind_shear" => true, "wind" => { "speed_mph" => 10.0, "direction_degrees" => 90.0 })
 lofted = shear.merge("muzzle_angle_degrees" => 5.0, "max_range_yards" => 3000.0)
 drift = ->(m) { BallisticsEngine.solve(lofted.merge("wind_shear_model" => m))["points"].last["z"] }
-canon = %w[none logarithmic power_law ekman_spiral custom_layers].to_h { |m| [m, drift.(m)] }
+canon = %w[none logarithmic power_law].to_h { |m| [m, drift.(m)] }
 failures += check(canon["logarithmic"] != canon["power_law"] && canon["power_law"] != canon["none"],
                   "the lofted shot tells logarithmic, power_law and none apart (#{canon.values.map { |z| (z * 36).round(3) }.inspect} in)")
 { "power_law" => %w[power-law powerlaw exponential POWER_LAW Power-Law PowerLaw Exponential],
-  "ekman_spiral" => %w[ekman-spiral ekman EKMAN_SPIRAL Ekman Ekman-Spiral],
-  "custom_layers" => %w[custom-layers custom Custom_Layers CUSTOM],
   "logarithmic" => %w[Logarithmic LOGARITHMIC],
   "none" => %w[None NONE] }.each do |model, names|
   names.each do |m|
@@ -87,6 +87,29 @@ failures += check(canon["logarithmic"] != canon["power_law"] && canon["power_law
     failures += check(got == canon[model], "wind_shear_model #{m.inspect} flies as #{model.inspect} (#{got.inspect})")
   end
 end
+unapplied = {
+  "ekman_spiral" => "wind shear model 'ekman_spiral' is not applied to a trajectory: an Ekman spiral is the wind " \
+                    "above the surface layer and needs a geostrophic wind that no input supplies. The models " \
+                    "applied are logarithmic and power_law; none applies no shear",
+  "custom_layers" => "wind shear model 'custom_layers' is not applied to a trajectory: no input supplies the wind " \
+                     "layers it needs. The models applied are logarithmic and power_law; none applies no shear"
+}
+{ "ekman_spiral" => %w[ekman_spiral ekman-spiral ekman EKMAN_SPIRAL Ekman Ekman-Spiral],
+  "custom_layers" => %w[custom_layers custom-layers custom Custom_Layers CUSTOM] }.each do |model, names|
+  names.each do |m|
+    e = begin
+      drift.(m)
+      nil
+    rescue StandardError => err
+      err
+    end
+    failures += check(e.is_a?(RuntimeError) && e.message == unapplied[model],
+                      "wind_shear_model #{m.inspect} is read as #{model.inspect}, which the engine refuses to fly (#{e.class})")
+  end
+end
+off = BallisticsEngine.solve(CLI_FLIGHT.merge("wind_shear_model" => "Ekman"))["points"].last["z"]
+failures += check(off == BallisticsEngine.solve(CLI_FLIGHT)["points"].last["z"],
+                  "with enable_wind_shear off, an Ekman name is taken and flies no shear")
 ["power_lw", "log", "power law", "ekman spiral", "custom_layer", "exp", ""].each do |m|
   want = "invalid value '#{m}' for 'wind_shear_model' [possible values: none, logarithmic, power_law, ekman_spiral, custom_layers]"
   failures += check(raises?(ArgumentError, want) { BallisticsEngine.solve(shear.merge("wind_shear_model" => m)) },
@@ -99,9 +122,14 @@ failures += check(raises?(ArgumentError, "invalid value 'power_lw'") {
   BallisticsEngine.monte_carlo(shear.merge(STILL, "wind_shear_model" => "power_lw"))
 }, "monte_carlo refuses a typo'd wind_shear_model too")
 failures += check(!raises?(StandardError) {
-  BallisticsEngine.calculate_zero_angle(shear.merge("wind_shear_model" => "Ekman", "target_distance_yards" => 100.0))
-  BallisticsEngine.monte_carlo(shear.merge(STILL, "wind_shear_model" => "custom-layers"))
+  BallisticsEngine.calculate_zero_angle(shear.merge("wind_shear_model" => "Power-Law", "target_distance_yards" => 100.0))
+  BallisticsEngine.monte_carlo(shear.merge(STILL, "wind_shear_model" => "LOGARITHMIC"))
 }, "calculate_zero_angle and monte_carlo take the aliases too")
+failures += check(raises?(RuntimeError, unapplied["ekman_spiral"]) {
+  BallisticsEngine.calculate_zero_angle(shear.merge("wind_shear_model" => "ekman", "target_distance_yards" => 100.0))
+} && raises?(RuntimeError, unapplied["custom_layers"]) {
+  BallisticsEngine.monte_carlo(shear.merge(STILL, "wind_shear_model" => "custom"))
+}, "calculate_zero_angle and monte_carlo reach the engine's refusal of the unapplied models")
 
 # 2. drag_model typos raise (the parser is the CLI's; cli_defaults.rb pins the nine models).
 ["G 7", "G7 ", "G77", "g71"].each do |m|

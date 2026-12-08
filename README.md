@@ -2,7 +2,7 @@
 
 High-performance ballistics calculations library for Ruby, powered by Rust.
 
-## Updating from 0.51.1
+## Updating to 0.52.0
 
 0.52.0 changes three things. A key you leave out takes the value the CLI uses when you leave
 out the same flag, wherever the two gave different answers for the same load. A BC is never
@@ -10,7 +10,8 @@ flown without the drag model you name: `drag_model` is now required with `bc`. A
 gem cannot read is refused, or named in a warning, where 0.51.1 answered it wrongly without a
 word. The numbers below are from runs of 0.51.1 and 0.52.0 on the Quick Start load (168 gr
 .308, G7 BC 0.223, 2650 fps, 1.5 in sight height, `auto_zero` at 100 yd, 10 mph from 90°,
-72 °F / 29.31 inHg / 50 % / 600 ft), with one key changed as stated.
+72 °F / 29.31 inHg / 50 % / 600 ft), with one key changed as stated. The gem's own changes
+come first; the engine's, which this gem now links, follow under "Engine 0.52.0".
 
 **What moves.**
 - **`max_range_yards` left out is 1000 yd** (it was 1000 m, 1093.6 yd), as the CLI. The Quick
@@ -53,9 +54,8 @@ word. The numbers below are from runs of 0.51.1 and 0.52.0 on the Quick Start lo
   `shot_direction_degrees` 90 now drops 15.063 in at 300 yd, 101.141 in at 600 yd and
   425.057 in at 1000 yd (was 15.129, 101.273 and 425.277). An inclined shot does not move,
   because the engine's zero already ignored the slope: 20° uphill drops 13.717, 94.730 and
-  401.195 in, in both. `calculate_zero_angle` is unchanged: with `enable_coriolis` on it still
-  zeroes with Coriolis, since the CLI's `zero` takes no Coriolis, slope or cant flags and so
-  has no answer to match.
+  401.195 in, in both. `calculate_zero_angle` now leaves Coriolis out of the zero too: that is
+  the engine's change (see "Engine 0.52.0").
 - **`monte_carlo` flies the CLI's `monte-carlo` geometry** when the hash leaves it out: the bore
   1.5 m above the ground and the ground at 0, so a trial ends where it lands. It flew a bore at
   0 with the ground 100 m below it. A target past the point where the shots land is now missed
@@ -84,17 +84,16 @@ word. The numbers below are from runs of 0.51.1 and 0.52.0 on the Quick Start lo
   `--wind-shear-model` names and aliases: `none`; `logarithmic`; `power_law`, `power-law`,
   `powerlaw` and `exponential`; `ekman_spiral`, `ekman-spiral` and `ekman`; `custom_layers`,
   `custom-layers` and `custom`. 0.51.1 passed the string to the solver as given, which read
-  only the lower-case snake-case names and the bare aliases (`powerlaw`, `exponential`,
-  `ekman`, `custom`) and flew every other string as the power law. So a kebab-case alias or
-  any capital letter now flies a different model: the Quick Start bullet lofted 5° with a
-  10 mph wind from 90° (bore 60 in up, no `atmosphere` hash, shear on) drifted -1026.749 in
-  where it landed with `"Logarithmic"`, `"ekman-spiral"`, `"custom-layers"` or `"None"`
-  (the power law); it now drifts -1039.240 in with `"Logarithmic"` (as `"logarithmic"`) and
-  -826.842 in with the other three (as `"ekman_spiral"`, `"custom_layers"` and `"none"`, which
-  this solver flies alike). The lower-case snake-case names and the bare aliases fly as
-  before. Shear acts only once the bullet climbs well above the bore, so a flat shot moves
-  under none of them: the Quick Start shot drifts -115.784 in at 1000 yd with every model,
-  shear on or off.
+  only the lower-case snake-case names and the bare aliases and flew every other string as the
+  power law. So a capital letter or a kebab-case alias now flies a different model: the Quick
+  Start bullet lofted 5° with a 10 mph wind from 90° (bore 60 in up, no `atmosphere` hash,
+  shear on) drifted -1026.749 in where it landed with `"Logarithmic"` or `"None"` (the power
+  law); it now drifts -1039.240 in with `"Logarithmic"` (as `"logarithmic"`) and -826.842 in
+  with `"None"` (no shear). The lower-case snake-case names and bare aliases of those three
+  fly as before. The Ekman and custom-layer names, however spelled, are refused with shear on:
+  that is the engine's change (see "Engine 0.52.0"). Shear acts only once the bullet climbs
+  well above the bore, so a flat shot moves under none of the models: the Quick Start shot
+  drifts -115.784 in at 1000 yd with each, shear on or off.
 - No `drag_model` string moves: the strings 0.51.1 read (`G1`, `G7`, `G8`, any letter case) are
   read the same way.
 
@@ -136,7 +135,7 @@ word. The numbers below are from runs of 0.51.1 and 0.52.0 on the Quick Start lo
 - **`bridge_call` refuses a card request that gives a BC without its model.** A
   `card.come_ups`, `card.range_table` or `card.wind` request with a `ballistic_coefficient` and
   no `drag_model` (or `null`) answers in band, as the bridge does every failure:
-  `{"api_version":1,"engine_version":"0.51.0","error":{"code":"invalid_request","message":"ballistic_coefficient 0.475 was given without drag_model; a BC means nothing without the drag model it was published for, so pass drag_model (g1, g2, g5, g6, g7, g8, gi, gs or ra4)."},"ok":false}`.
+  `{"api_version":1,"engine_version":"0.52.0","error":{"code":"invalid_request","message":"ballistic_coefficient 0.475 was given without drag_model; a BC means nothing without the drag model it was published for, so pass drag_model (g1, g2, g5, g6, g7, g8, gi, gs or ra4)."},"ok":false}`.
   The engine's card service reads a missing `drag_model` as G7 so that stored cards reprint;
   the gem refuses before it gets there. `bridge_call` still never raises. The bridge's other
   commands that take a BC (`solve`, `profile.*`, `true.*`) already required `drag_model`.
@@ -168,6 +167,77 @@ word. The numbers below are from runs of 0.51.1 and 0.52.0 on the Quick Start lo
   `ArgumentError` above (0.51.1 ran 587 of them as G7). The 600 with `"drag_model" => "G7"` do
   exactly what they did in 0.51.1: 587 run, and the same 13 raise "Unable to find zero angle"
   for a 2,500 yd zero the bullet cannot reach.
+
+### Engine 0.52.0
+
+The gem links engine 0.52.0 (0.51.1 linked 0.51.0). These are the engine's changes a caller of
+this gem can reach, through `solve`, `calculate_zero_angle`, `monte_carlo` or `bridge_call`;
+the engine's CHANGELOG has the rest, which belong to its CLI and browser terminal. Numbers are
+from runs of 0.51.1 and 0.52.0, or are the engine CHANGELOG's own for the same request.
+
+**What moves.**
+- **Every zero leaves out the shot's Coriolis.** A rifle is zeroed once and carried to every
+  shot, so the Earth's rotation belongs to the shot. `calculate_zero_angle` with
+  `enable_coriolis` on zeroed with Coriolis; it now zeroes without it, as `auto_zero` and the
+  CLI do. The Quick Start load with Coriolis at 45° N, shot due East, zeroes at 3.923698 MOA at
+  100 yd (was 3.902715) and 20.162718 MOA at 600 yd (was 20.021088), the same as with Coriolis
+  off. `bridge_call`'s `solve` with `effects.coriolis` and a `shot.zero_distance_m` moves the
+  same way: for a .308 168 gr G1 0.475 at 2700 ft/s with a 2 in sight, zeroed at 100 yd and
+  shot East at 45° N in ICAO sea-level air, its zero moves from 0.0713400° to 0.0716897° and
+  its drop from 13.339 to 13.273 in at 300 yd and from 93.193 to 93.061 in at 600 yd (engine
+  CHANGELOG). Shot North or South it does not move, and nothing without Coriolis moves.
+  `true.wind` with a latitude and shot direction moves by about 1e-7 mph at 1000 yd.
+- **`bridge_call`'s `solve` zeroes an inclined shot on a level range.** A request with a
+  nonzero `shot.shooting_angle_rad`, a `zero_distance_m` and no `target_height_m` now zeroes
+  the rifle level and flies the shot inclined, as the CLI's `trajectory --auto-zero
+  --shooting-angle` does. It searched the inclined shot against a level line of sight, which
+  cancelled the incline: for a .308 175 gr G7 0.243 at 807.72 m/s with a 0.05 m sight and a
+  100 m zero, `shooting_angle_rad` 0.3 solved a muzzle angle of -0.2987 rad and a drop of
+  30.9 m at the zero. It now solves 0.0012939 rad and passes 3.6 mm above the sight line at
+  100 m (engine CHANGELOG). The new `shot.zero_frame` (`"world"`) keeps the old search. A
+  stated `target_height_m`, a supplied `muzzle_angle_rad` and level shots do not move, and
+  neither does the hash `solve`, whose `auto_zero` already zeroed level.
+- **A card counts clicks only when the axis is in `clicks`.** `card.come_ups`,
+  `card.range_table` and `card.wind` quantized an axis to whole clicks whenever a graduation
+  came with the request, whatever its unit: a MIL card with `elevation_click_value` `"0.1mil"`
+  (2650 fps, G7 0.262, 175 gr, 0.308 in, 1.5 in sight, 100 yd zero) printed 6, 14, 23 and 33
+  at 200, 300, 400 and 500 yd, and now prints 0.578, 1.373, 2.291 and 3.325 MIL, the CLI's
+  `come-ups` values (engine CHANGELOG). A malformed graduation is still refused.
+- **A card's zero-set windage correction is dialed the way it says.**
+  `zero_set_windage_bias_mil` (positive = dial RIGHT more) was added to the windage of
+  `card.range_table` and `card.wind`, which carry the drift's sign, so it moved them the wrong
+  way; it is now subtracted. The load above in a 10 mph wind from 90° with
+  `zero_set_windage_bias_mil` 0.1 reads -0.705 MIL at 300 yd (was -0.505; -0.605 without the
+  correction). Elevation does not move.
+- **`true.dsf` flies on past the ground.** The flight a DSF point is derived from stopped where
+  the bullet fell 60 in below the bore, so transonic ranges were refused as out of reach: for a
+  2800 fps .308, G7 0.25, 175 gr, with a 1.5 in sight and a 100 yd zero, points at 600, 900 and
+  1100 yd failed with `trajectory does not reach 600 yd (solved to 527 yd)`. The flight now
+  runs to the solve envelope (1000 yd, or 5 % past a farther observation): 600 and 900 yd are
+  refused only as supersonic (Mach 1.60 and 1.23), and 1100 yd derives a point (Mach 1.01)
+  (engine CHANGELOG). A point that derived before derives the same values.
+
+**What is new.**
+- `card.wind` in `clicks` takes `windage_click_value` alone; it refused that ("adjustment_unit
+  'clicks' requires elevation_click_value"). With `"0.25moa"` the load above prints -1/-3,
+  -3/-5, -4/-8, -6/-11 and -7/-15 clicks for 5 and 10 mph at 100 to 500 yd.
+- `shot.zero_frame` in a `bridge_call` `solve` request (`"level"` or `"world"`), above.
+
+**Newly erroring calls.**
+- **`ekman_spiral` and `custom_layers` with shear on.** No solver ever applied either model:
+  0.51.1 flew them with no shear at all (the lofted shot above drifted -826.840 in with
+  `"ekman_spiral"`, the same as with `"none"`). With `enable_wind_shear` on, `solve`,
+  `calculate_zero_angle` and `monte_carlo` now raise `RuntimeError` for either model, under any
+  of its names and spellings:
+
+  ```
+  wind shear model 'ekman_spiral' is not applied to a trajectory: an Ekman spiral is the wind above the surface layer and needs a geostrophic wind that no input supplies. The models applied are logarithmic and power_law; none applies no shear
+  ```
+
+  (for `custom_layers`: "... no input supplies the wind layers it needs. ..."). With
+  `enable_wind_shear` off the names are taken and apply nothing, as before. `bridge_call`'s
+  `solve` refuses `effects.wind_shear_model` `"ekman_spiral"` or `"custom_layers"` as an
+  `invalid_value` at `$.effects.wind_shear_model`.
 
 ## Updating from 0.51.0
 
@@ -386,7 +456,7 @@ muzzle height, 0 by default), `velocity_fps`, `energy_ftlbs` and `drop_inches` (
 | `atmosphere` | none, the same as `{}`: 59 °F, 29.92 inHg (absolute station pressure), 50 % humidity, 0 ft, as the CLI. See "Atmosphere readings" below. |
 | `enable_coriolis` | false; needs `latitude_degrees` (none) and takes `shot_direction_degrees` (0 = north), as the CLI |
 | `enable_advanced_effects`, `enable_magnus`, `enable_aerodynamic_jump`, `use_enhanced_spin_drift`, `use_form_factor`, `use_cluster_bc`, `enable_pitch_damping`, `enable_precession_nutation`, `enable_wind_shear` | false, as the CLI |
-| `wind_shear_model` | `"power_law"` when `enable_wind_shear` is true, `"none"` when it is false, as the CLI. A model you pass, `"none"` included, is used as given. It takes the CLI's names and aliases, in any letter case: `none`, `logarithmic`, `power_law` (`power-law`, `powerlaw`, `exponential`), `ekman_spiral` (`ekman-spiral`, `ekman`), `custom_layers` (`custom-layers`, `custom`); anything else raises `ArgumentError`. |
+| `wind_shear_model` | `"power_law"` when `enable_wind_shear` is true, `"none"` when it is false, as the CLI. A model you pass, `"none"` included, is used as given. It takes the CLI's names and aliases, in any letter case: `none`, `logarithmic`, `power_law` (`power-law`, `powerlaw`, `exponential`), `ekman_spiral` (`ekman-spiral`, `ekman`), `custom_layers` (`custom-layers`, `custom`); anything else raises `ArgumentError`. With `enable_wind_shear` on, the engine refuses `ekman_spiral` and `custom_layers` (`RuntimeError`): no solver applies them. |
 | `use_powder_sensitivity` | false, as the CLI |
 | `powder_temp_sensitivity` | 0.54864, in **m/s per °C** (not fps per °F): 1 fps per °F, as the CLI |
 | `powder_temp_f` | 70, the temperature the stated velocity was measured at, as the CLI |
@@ -440,8 +510,8 @@ def bridge(command, request)
 end
 
 bridge("meta.version", {})
-# => {"ok"=>true, "api_version"=>1, "engine_version"=>"0.51.0",
-#     "command"=>"meta.version", "result"=>{"engine_version"=>"0.51.0"}}
+# => {"ok"=>true, "api_version"=>1, "engine_version"=>"0.52.0",
+#     "command"=>"meta.version", "result"=>{"engine_version"=>"0.52.0"}}
 
 # Every command reachable in this build:
 bridge("meta.capabilities", {})["result"]["commands"]
@@ -486,7 +556,7 @@ flown without the model you name, so the gem answers in band, in the bridge's ow
 bridge("card.range_table", { "muzzle_velocity" => 2700.0, "ballistic_coefficient" => 0.475,
                              "mass" => 168.0, "diameter" => 0.308, "zero_distance" => 100.0,
                              "start" => 100.0, "end" => 1000.0, "step" => 100.0 })
-# => {"api_version"=>1, "engine_version"=>"0.51.0",
+# => {"api_version"=>1, "engine_version"=>"0.52.0",
 #     "error"=>{"code"=>"invalid_request", "message"=>"ballistic_coefficient 0.475 was given
 #     without drag_model; a BC means nothing without the drag model it was published for, so
 #     pass drag_model (g1, g2, g5, g6, g7, g8, gi, gs or ra4)."}, "ok"=>false}
@@ -504,9 +574,9 @@ what this build can actually run.
 
 Same bullet keys as `solve` (`bc` and `drag_model` among the required), plus **required**
 `target_distance_yards` (and optional `target_height_inches`, `wind`, `atmosphere`; atmosphere
-readings work as for `solve`). With `enable_coriolis` on it zeroes with Coriolis: the CLI's
-`zero` takes no Coriolis flags, so there is nothing to match. (`solve`'s `auto_zero` zeroes
-with Coriolis off, as the CLI's `trajectory --auto-zero` does.)
+readings work as for `solve`). It zeroes with the shot's Coriolis left out, as `solve`'s
+`auto_zero` and the CLI's `trajectory --auto-zero` do: the rifle is zeroed once, and the
+Earth's rotation belongs to each shot.
 `target_height_inches` is an offset from the line of sight, positive up; 0 (the default)
 zeroes on the line of sight, as the CLI's `ballistics zero` does.
 Returns `zero_angle_radians`, `zero_angle_degrees`, `zero_angle_moa`. Raises on

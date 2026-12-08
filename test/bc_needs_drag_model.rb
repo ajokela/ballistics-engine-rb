@@ -83,10 +83,11 @@ failures += check(e.is_a?(KeyError) && e.message.include?("bc"), "no bc and no d
 def call(cmd, req) = JSON.parse(BallisticsEngine.bridge_call(JSON.generate("api_version" => 1, "command" => cmd, "request" => req)))
 card = { "muzzle_velocity" => 2700.0, "ballistic_coefficient" => 0.475, "mass" => 168.0, "diameter" => 0.308,
          "zero_distance" => 100.0, "start" => 100.0, "end" => 1000.0, "step" => 100.0, "wind_speeds" => [10.0] }
+engine = call("meta.version", {})["engine_version"]
 %w[card.range_table card.come_ups card.wind].each do |c|
   o = call(c, card)
   failures += check(o["ok"] == false && o["error"]["code"] == "invalid_request" && o["error"]["message"] == msg("ballistic_coefficient", "0.475") &&
-                    o["engine_version"] == "0.51.0",
+                    o["engine_version"] == engine,
                     "#{c}: ballistic_coefficient without drag_model is refused in band (#{o.dig('error', 'message').to_s[0, 60]}...)")
   o = call(c, card.merge("drag_model" => nil))
   failures += check(o["ok"] == false && o["error"]["message"] == msg("ballistic_coefficient", "0.475"), "#{c}: drag_model null is no model")
