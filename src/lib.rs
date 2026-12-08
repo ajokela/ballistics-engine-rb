@@ -284,8 +284,9 @@ fn build_inputs(ruby: &magnus::Ruby, h: &RHash) -> Result<BallisticInputs, Error
 /// wind and atmosphere as the flight, as the CLI's `trajectory --auto-zero` does) and flown. A
 /// non-zero `muzzle_angle_degrees` wins: it is flown as given and nothing is solved.
 ///
-/// Each point's `y` is the height relative to the bore at the muzzle; `drop_inches` is the
-/// distance BELOW the line of sight (negative = above), the sign of the engine's sampled drop.
+/// Each point's `y` is the height on a scale where the muzzle sits at `muzzle_height` (0 by
+/// default); `drop_inches` is the distance BELOW the line of sight (negative = above), the sign
+/// of the engine's sampled drop.
 /// The line of sight is horizontal at `muzzle_height + sight_height`.
 fn solve_trajectory(ruby: &magnus::Ruby, h: RHash) -> Result<RHash, Error> {
     let mut inputs = build_inputs(ruby, &h)?;

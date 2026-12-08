@@ -28,8 +28,8 @@ Nothing else moves: `solve` without `auto_zero` returns exactly the numbers 0.51
   flies that angle, as the CLI's `trajectory --auto-zero` does. A non-zero `muzzle_angle_degrees`
   wins over it.
 - `drop_inches` on every point of `solve`: inches below the line of sight. `y` is unchanged and
-  is the height relative to the bore at the muzzle, not a "drop" (the old example printed it
-  under that label).
+  is not a "drop" (the old example printed it under that label): it is the height in yards on
+  a scale where the muzzle sits at `muzzle_height_inches` (0 by default).
 
 **Newly erroring calls.** None: no existing key changes meaning except the zero target height
 above, and `solve` without `auto_zero` cannot fail where it did not before. Zeroing on the line
@@ -101,10 +101,10 @@ result["points"].each_slice(20).map(&:first).each do |p|
 end
 ```
 
-Each point's `y` is the height in yards relative to the bore at the muzzle (not the line of
-sight). `drop_inches` is the distance BELOW the line of sight (negative = above it), the sign of
-the engine's sampled `drop_inches`; the line of sight is horizontal at `sight_height_inches`
-above the bore (plus `muzzle_height_inches`). A bullet zeroed at 100 yd reads 0.00 there.
+Each point's `y` is the height in yards on a scale where the muzzle sits at
+`muzzle_height_inches` (0 by default); it is not measured from the line of sight. `drop_inches` is the distance BELOW the line of sight (negative = above it), the sign of
+the engine's sampled `drop_inches`; the line of sight is horizontal at
+`muzzle_height_inches + sight_height_inches`. A bullet zeroed at 100 yd reads 0.00 there.
 
 ### Velocity-dependent BC (`bc_segments`)
 
@@ -166,8 +166,8 @@ the line of sight at `zero_distance_yards`, in the same wind and atmosphere as t
 flies that. A non-zero `muzzle_angle_degrees` wins: it is flown as given and nothing is solved.
 A zero that cannot be found raises `RuntimeError`.
 
-**Points.** `points` entries carry `time`, `x`, `y`, `z` (yards; `y` is relative to the bore at
-the muzzle), `velocity_fps`, `energy_ftlbs` and `drop_inches` (inches below the line of sight at
+**Points.** `points` entries carry `time`, `x`, `y`, `z` (yards; `y` starts at the
+muzzle height, 0 by default), `velocity_fps`, `energy_ftlbs` and `drop_inches` (inches below the line of sight at
 `muzzle_height + sight_height`; negative = above it).
 
 **Optional (selected):**
