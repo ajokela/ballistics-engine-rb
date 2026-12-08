@@ -90,8 +90,8 @@ come first; the engine's, which this gem now links, follow under "Engine 0.52.0"
   shear on) drifted -1026.749 in where it landed with `"Logarithmic"` or `"None"` (the power
   law); it now drifts -1039.240 in with `"Logarithmic"` (as `"logarithmic"`) and -826.842 in
   with `"None"` (no shear). The lower-case snake-case names and bare aliases of those three
-  fly as before. The Ekman and custom-layer names, however spelled, are refused with shear on:
-  that is the engine's change (see "Engine 0.52.0"). Shear acts only once the bullet climbs
+  fly as before. The Ekman and custom-layer names, however spelled, now fly the model they name
+  (see "Engine 0.52.0"). Shear acts only once the bullet climbs
   well above the bore, so a flat shot moves under none of the models: the Quick Start shot
   drifts -115.784 in at 1000 yd with each, shear on or off.
 - No `drag_model` string moves: the strings 0.51.1 read (`G1`, `G7`, `G8`, any letter case) are
@@ -117,6 +117,25 @@ come first; the engine's, which this gem now links, follow under "Engine 0.52.0"
   Code that passes one hash to every function now sees the keys a function has no use for:
   `calculate_zero_angle` reads no `max_range_yards`, `auto_zero` or `muzzle_angle_degrees`.
 - The API reference below now states every default and which ones match the CLI.
+
+**Fixed and new.**
+- **`ekman_spiral` and `custom_layers` are flown; they were silent no-ops.** 0.51.1 accepted both names and flew the
+  wind exactly as entered, bit-identical to `"none"`. Now (CLI numbers, reproduced by `solve`; 168 gr, G1 0.475,
+  2700 fps, 10 mph crosswind from 90 degrees, 60 in bore, launched at 2 degrees, lateral at 1200 yd in yards):
+  none -4.4077, power_law -4.6462, logarithmic -4.6824, ekman_spiral at latitude 45 or -45 -4.6824 (was -4.4077), and
+  two layers (10 mph at 0 ft, 20 mph at 100 ft) -6.4038 (was not expressible).
+  - `ekman_spiral` is a two-layer neutral boundary layer: bit-identical to `logarithmic` below about 100 m, an Ekman
+    spiral above it that veers in the north and backs in the south. A flat shot never leaves the surface layer, so it
+    reads as `logarithmic`. Launched at 10 degrees to 2500 yd into a 10 mph headwind (`"direction_degrees" => 0`) the
+    lateral is 0.0 under `logarithmic`, -1.2951 at `latitude_degrees` 45 and +1.2951 at -45; in the 10 mph crosswind
+    the same shot reads -20.5197 (none), -28.6143 (logarithmic), -29.914 (latitude 45) and -30.0967 (latitude -45).
+    It needs `latitude_degrees` at least 5 degrees from the equator; Coriolis need not be on, and
+    `calculate_zero_angle` and `auto_zero` keep the latitude for it while leaving the Coriolis effect out of the zero.
+- **New input `wind_layers`** (`solve`, `calculate_zero_angle`, `monte_carlo`): an array of
+  `{"height_feet" => ..., "speed_mph" => ..., "direction_degrees" => ...}` hashes (feet above the ground, mph, the
+  direction the wind comes FROM on the `wind` hash's scale), flown with `"wind_shear_model" => "custom_layers"`. The
+  layers are the wind, interpolated linearly in components between their heights and held beyond them; one layer
+  flies as a constant wind of its speed exactly (-4.4077 yd above).
 
 **Newly erroring calls.**
 - **A `bc` without its `drag_model` raises `ArgumentError`** in every function that takes
@@ -224,20 +243,13 @@ from runs of 0.51.1 and 0.52.0, or are the engine CHANGELOG's own for the same r
 - `shot.zero_frame` in a `bridge_call` `solve` request (`"level"` or `"world"`), above.
 
 **Newly erroring calls.**
-- **`ekman_spiral` and `custom_layers` with shear on.** No solver ever applied either model:
-  0.51.1 flew them with no shear at all (the lofted shot above drifted -826.840 in with
-  `"ekman_spiral"`, the same as with `"none"`). With `enable_wind_shear` on, `solve`,
-  `calculate_zero_angle` and `monte_carlo` now raise `RuntimeError` for either model, under any
-  of its names and spellings:
-
-  ```
-  wind shear model 'ekman_spiral' is not applied to a trajectory: an Ekman spiral is the wind above the surface layer and needs a geostrophic wind that no input supplies. The models applied are logarithmic and power_law; none applies no shear
-  ```
-
-  (for `custom_layers`: "... no input supplies the wind layers it needs. ..."). With
-  `enable_wind_shear` off the names are taken and apply nothing, as before. `bridge_call`'s
-  `solve` refuses `effects.wind_shear_model` `"ekman_spiral"` or `"custom_layers"` as an
-  `invalid_value` at `$.effects.wind_shear_model`.
+- **`ekman_spiral` without a latitude, `custom_layers` without layers, and layers beside a wind.** With
+  `enable_wind_shear` on, `solve`, `calculate_zero_angle` and `monte_carlo` raise `RuntimeError` with the engine's
+  message for: `ekman_spiral` with no `latitude_degrees`, or one within 5 degrees of the equator; `custom_layers`
+  with no `wind_layers`; `wind_layers` beside a nonzero `wind` speed or `wind_segments`, or with another model; two
+  layers at one height. An unknown model name raises `ArgumentError` (this gem already refused those). With
+  `enable_wind_shear` off the names are taken and apply nothing, as before. `bridge_call`'s `solve` refuses the same
+  as an `invalid_value` (`atmosphere.latitude_rad` for Ekman), and its `wind_shear_model_not_modeled` warning is gone.
 
 ## Updating from 0.51.0
 
@@ -456,7 +468,7 @@ muzzle height, 0 by default), `velocity_fps`, `energy_ftlbs` and `drop_inches` (
 | `atmosphere` | none, the same as `{}`: 59 °F, 29.92 inHg (absolute station pressure), 50 % humidity, 0 ft, as the CLI. See "Atmosphere readings" below. |
 | `enable_coriolis` | false; needs `latitude_degrees` (none) and takes `shot_direction_degrees` (0 = north), as the CLI |
 | `enable_advanced_effects`, `enable_magnus`, `enable_aerodynamic_jump`, `use_enhanced_spin_drift`, `use_form_factor`, `use_cluster_bc`, `enable_pitch_damping`, `enable_precession_nutation`, `enable_wind_shear` | false, as the CLI |
-| `wind_shear_model` | `"power_law"` when `enable_wind_shear` is true, `"none"` when it is false, as the CLI. A model you pass, `"none"` included, is used as given. It takes the CLI's names and aliases, in any letter case: `none`, `logarithmic`, `power_law` (`power-law`, `powerlaw`, `exponential`), `ekman_spiral` (`ekman-spiral`, `ekman`), `custom_layers` (`custom-layers`, `custom`); anything else raises `ArgumentError`. With `enable_wind_shear` on, the engine refuses `ekman_spiral` and `custom_layers` (`RuntimeError`): no solver applies them. |
+| `wind_shear_model` | `"power_law"` when `enable_wind_shear` is true, `"none"` when it is false, as the CLI. A model you pass, `"none"` included, is used as given. It takes the CLI's names and aliases, in any letter case: `none`, `logarithmic`, `power_law` (`power-law`, `powerlaw`, `exponential`), `ekman_spiral` (`ekman-spiral`, `ekman`), `custom_layers` (`custom-layers`, `custom`); anything else raises `ArgumentError`. `ekman_spiral` needs `latitude_degrees` (at least 5 degrees from the equator) and `custom_layers` needs `wind_layers`, else `RuntimeError`. |
 | `use_powder_sensitivity` | false, as the CLI |
 | `powder_temp_sensitivity` | 0.54864, in **m/s per °C** (not fps per °F): 1 fps per °F, as the CLI |
 | `powder_temp_f` | 70, the temperature the stated velocity was measured at, as the CLI |
