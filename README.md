@@ -307,8 +307,9 @@ A `temperature_f` or `pressure_inhg` key in the `atmosphere` hash is a reading a
 exactly as given, whatever its value and whatever the altitude. A real 59 °F or 29.92 inHg
 at 5000 ft flies as 59 °F or 29.92 inHg. Leave a key out (or set it to `nil`) when you have
 no reading. It then defaults to 59 °F / 29.92 inHg, and above 1 m of altitude it flies the
-ICAO standard air at `altitude_feet` instead (about 41 °F and 24.9 inHg at 5000 ft). With no
-`atmosphere` hash at all the shot is at sea level in standard air.
+ICAO standard air at `altitude_feet` instead (about 41 °F and 24.9 inHg at 5000 ft). No
+`atmosphere` hash at all is the same as an empty one: sea level, 59 °F, 29.92 inHg (1013.21
+hPa) and 50 %, as the CLI's imperial defaults. (Before 0.52.0 it flew 1013.25 hPa.)
 
 Before engine 0.49.0 the binding could not tell the two apart. At any altitude above 1 m, a
 temperature within 0.1 °C of 15 °C (58.82 to 59.18 °F) or a pressure within 0.5 hPa of
