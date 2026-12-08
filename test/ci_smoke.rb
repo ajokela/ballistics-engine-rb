@@ -176,9 +176,14 @@ end
 fly = { "bullet_weight_grains" => 175.0, "muzzle_velocity_fps" => 2650.0,
         "bullet_diameter_inches" => 0.308, "bullet_length_inches" => 1.2,
         "sight_height_inches" => 1.5, "zero_distance_yards" => 100.0, "max_range_yards" => 700.0 }
-# Default-flight y (inches, bore frame) at 100 / 300 / 600 yd as the released gem 0.51.0 returned it.
+# Default-flight y (inches, bore frame) at 100 / 300 / 600 yd. With no atmosphere hash 0.52.0
+# flies the CLI's imperial 29.92 inHg (1013.21 hPa); 0.51.0 flew 1013.25 hPa, and given that
+# pressure the flight is still 0.51.0's to the last digit.
+v0520_y = { "G7" => [-2.592168721885326, -25.60855352656278, -119.87047863605216],
+            "G1" => [-2.5958746177448533, -25.72555089231951, -121.1408573812787] }
 v0510_y = { "G7" => [-2.5921736315909905, -25.608711497143346, -119.87216158283034],
             "G1" => [-2.5958796839092897, -25.72571425436252, -121.1426015674443] }
+old_air = { "pressure_inhg" => 1013.25 / 33.8639 }
 { ["G7", 0.262] => [14.8259, 96.8052], ["G1", 0.505] => [14.9266, 98.0452] }.each do |(model, bc), cli|
   load = fly.merge("drag_model" => model, "bc" => bc)
   off = BallisticsEngine.solve(load)
@@ -191,9 +196,12 @@ v0510_y = { "G7" => [-2.5921736315909905, -25.608711497143346, -119.872161582830
                     off["points"].map { |pt| pt["y"] } ==
                       BallisticsEngine.solve(load.merge("muzzle_angle_degrees" => 0.0))["points"].map { |pt| pt["y"] },
                     "#{model} without auto_zero the flight is the level bore it was")
-  [100.0, 300.0, 600.0].zip(v0510_y[model]).each do |x, want|
-    failures += check((y_in_at(off["points"], x) - want).abs < 1e-6,
-                      "#{model} default flight y at #{x.to_i} yd is 0.51.0's (#{want.round(4)} in)")
+  old = BallisticsEngine.solve(load.merge("atmosphere" => old_air))
+  [100.0, 300.0, 600.0].each_with_index do |x, i|
+    failures += check((y_in_at(off["points"], x) - v0520_y[model][i]).abs < 1e-6,
+                      "#{model} default flight y at #{x.to_i} yd is 0.52.0's (#{v0520_y[model][i].round(4)} in)")
+    failures += check((y_in_at(old["points"], x) - v0510_y[model][i]).abs < 1e-6,
+                      "#{model} at 1013.25 hPa y at #{x.to_i} yd is 0.51.0's (#{v0510_y[model][i].round(4)} in)")
   end
   failures += check(drop_at(on["points"], 100.0).abs < 0.01,
                     "#{model} auto_zero: drop at the 100 yd zero is #{drop_at(on['points'], 100.0).round(4)} in")

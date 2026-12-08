@@ -18,6 +18,25 @@ const DEGREES_TO_RADIANS: f64 = std::f64::consts::PI / 180.0;
 const JOULES_TO_FTLBS: f64 = 0.737562;
 const METERS_TO_INCHES: f64 = 39.37007874;
 
+// Defaults taken from the CLI, so that a key left out flies what the CLI flies when the same
+// flag is left out.
+/// `drag_model` left out: the CLI's `--drag-model` default.
+const DEFAULT_DRAG_MODEL: &str = "G1";
+/// `max_range_yards` left out: the CLI's `trajectory --max-range` default, 1000 yd.
+const DEFAULT_MAX_RANGE_YARDS: f64 = 1000.0;
+/// `powder_temp_sensitivity` left out: the CLI's 1 fps per degree F, in this key's unit, m/s
+/// per degree C (0.54864).
+const DEFAULT_POWDER_SENSITIVITY_MPS_PER_C: f64 = FPS_TO_MPS * 9.0 / 5.0;
+/// `powder_temp_f` left out: the CLI's linear-model reference temperature, 70 F.
+const DEFAULT_POWDER_TEMP_F: f64 = 70.0;
+/// An `atmosphere` temperature or pressure left out: the CLI's imperial 59 F and 29.92 inHg.
+const DEFAULT_TEMPERATURE_F: f64 = 59.0;
+const DEFAULT_PRESSURE_INHG: f64 = 29.92;
+/// `monte_carlo` geometry left out: the CLI's `monte-carlo` bore 1.5 m above the ground, with
+/// the ground at 0, so a trial that falls to the ground ends there.
+const MONTE_CARLO_BORE_HEIGHT_M: f64 = 1.5;
+const MONTE_CARLO_GROUND_M: f64 = 0.0;
+
 // Typed wrappers around RHash::lookup2 — magnus's lookup2<T,U,V> can't infer the output
 // type V from the default U, so give each call site a concrete return type here.
 fn opt_f64(h: &RHash, key: &str, default: f64) -> Result<f64, Error> {
@@ -33,16 +52,19 @@ fn opt_usize(h: &RHash, key: &str, default: usize) -> Result<usize, Error> {
     h.lookup2(key, default)
 }
 
+/// Read `drag_model` with the engine's own parser: G1, G2, G5, G6, G7, G8, GI, GS or RA4, in
+/// any letter case, as the CLI's `--drag-model`. Anything else raises ArgumentError worded like
+/// the CLI's refusal. (Before 0.52.0 only G1, G7 and G8 were read; the other six raised.)
 fn drag_from_str(ruby: &magnus::Ruby, s: &str) -> Result<DragModel, Error> {
-    match s.to_uppercase().as_str() {
-        "G1" => Ok(DragModel::G1),
-        "G7" => Ok(DragModel::G7),
-        "G8" => Ok(DragModel::G8),
-        _ => Err(Error::new(
+    DragModel::from_str(s).ok_or_else(|| {
+        Error::new(
             ruby.exception_arg_error(),
-            "Invalid drag_model, must be G1, G7, or G8",
-        )),
-    }
+            format!(
+                "invalid value '{s}' for 'drag_model' \
+                 [possible values: g1, g2, g5, g6, g7, g8, gi, gs, ra4]"
+            ),
+        )
+    })
 }
 
 /// Build WindConditions from an optional `wind` sub-hash (mph & degrees -> m/s & radians).
@@ -66,38 +88,46 @@ fn build_wind(h: &RHash) -> Result<WindConditions, Error> {
 ///
 /// A `temperature_f` or `pressure_inhg` key that is present (and not nil) is a reading and
 /// flies exactly as given, whatever its value and whatever the altitude. A key left out takes
-/// the 59 °F / 29.92 inHg default and keeps the engine's legacy rule: above 1 m of altitude
-/// the default becomes the ICAO standard air there, as an omitted value always has. With no
-/// `atmosphere` hash nothing is a reading, at sea level.
+/// the 59 °F / 29.92 inHg default, as the CLI's imperial `--temperature` / `--pressure` left
+/// out, and keeps the engine's legacy rule: above 1 m of altitude the default becomes the
+/// ICAO standard air there, as an omitted value always has. No `atmosphere` hash is the same
+/// as an empty one: nothing is a reading, at sea level, 59 °F and 29.92 inHg (1013.21 hPa),
+/// 50 % humidity. (Before 0.52.0 no hash flew 1013.25 hPa, which the CLI's imperial default
+/// is not.)
 fn build_atmosphere(
     h: &RHash,
 ) -> Result<(AtmosphericConditions, StationAtmospherePresence), Error> {
-    if let Some(a) = h.lookup::<_, Option<RHash>>("atmosphere")? {
-        let temp_f = a.lookup::<_, Option<f64>>("temperature_f")?;
-        let pressure_inhg = a.lookup::<_, Option<f64>>("pressure_inhg")?;
-        let presence = StationAtmospherePresence::new(temp_f.is_some(), pressure_inhg.is_some());
-        let temp_f = temp_f.unwrap_or(59.0);
-        let pressure_inhg = pressure_inhg.unwrap_or(29.92);
-        Ok((
-            AtmosphericConditions {
-                temperature: (temp_f - 32.0) * 5.0 / 9.0,
-                pressure: pressure_inhg * INHG_TO_HPA,
-                humidity: opt_f64(&a, "humidity_percent", 50.0)?,
-                altitude: opt_f64(&a, "altitude_feet", 0.0)? * FPS_TO_MPS,
-            },
-            presence,
-        ))
-    } else {
-        Ok((
-            AtmosphericConditions {
-                temperature: 15.0,
-                pressure: 1013.25,
-                humidity: 50.0,
-                altitude: 0.0,
-            },
-            StationAtmospherePresence::NEITHER,
-        ))
-    }
+    let a = h.lookup::<_, Option<RHash>>("atmosphere")?;
+    let read = |key: &str| -> Result<Option<f64>, Error> {
+        match &a {
+            Some(a) => a.lookup::<_, Option<f64>>(key),
+            None => Ok(None),
+        }
+    };
+    let temp_f = read("temperature_f")?;
+    let pressure_inhg = read("pressure_inhg")?;
+    let presence = StationAtmospherePresence::new(temp_f.is_some(), pressure_inhg.is_some());
+    let temp_f = temp_f.unwrap_or(DEFAULT_TEMPERATURE_F);
+    let pressure_inhg = pressure_inhg.unwrap_or(DEFAULT_PRESSURE_INHG);
+    Ok((
+        AtmosphericConditions {
+            temperature: (temp_f - 32.0) * 5.0 / 9.0,
+            pressure: pressure_inhg * INHG_TO_HPA,
+            humidity: read("humidity_percent")?.unwrap_or(50.0),
+            altitude: read("altitude_feet")?.unwrap_or(0.0) * FPS_TO_MPS,
+        },
+        presence,
+    ))
+}
+
+/// Copy the shot's air onto the inputs, as the CLI does. The engine resolves the powder
+/// model's muzzle velocity from `inputs.temperature`, not from the atmosphere it flies, so
+/// without this a `temperature_f` never reached the powder model: it always read 59 °F.
+fn fly_in_air(inputs: &mut BallisticInputs, atmosphere: &AtmosphericConditions) {
+    inputs.temperature = atmosphere.temperature;
+    inputs.pressure = atmosphere.pressure;
+    inputs.humidity_percent = atmosphere.humidity;
+    inputs.altitude = atmosphere.altitude;
 }
 
 /// `bc_segments` = array of [mach, bc] pairs (Mach-keyed). Converts directly.
@@ -112,14 +142,27 @@ fn extract_bc_segments(h: &RHash) -> Result<Option<Vec<(f64, f64)>>, Error> {
 /// OR [vmin_fps, vmax_fps, bc] triples. Velocities stay in FPS: the solver compares
 /// BCSegmentData bounds directly against the bullet's velocity_fps (not m/s).
 /// RHash is not TryConvertOwned, so iterate by index and try the hash form first.
-fn extract_bc_segments_data(h: &RHash) -> Result<Vec<BCSegmentData>, Error> {
+///
+/// A hash entry must carry its BC as `bc` (or `bc_value`); one without either raises
+/// ArgumentError. It used to fly a BC of 0, a bullet that stops within a few inches.
+fn extract_bc_segments_data(
+    ruby: &magnus::Ruby,
+    h: &RHash,
+) -> Result<Vec<BCSegmentData>, Error> {
     let mut out = Vec::new();
     if let Some(arr) = h.lookup::<_, Option<RArray>>("bc_segments_data")? {
         for i in 0..arr.len() {
             if let Ok(seg) = arr.entry::<RHash>(i as isize) {
                 let bc = match seg.lookup::<_, Option<f64>>("bc")? {
                     Some(v) => v,
-                    None => opt_f64(&seg, "bc_value", 0.0)?,
+                    None => seg.lookup::<_, Option<f64>>("bc_value")?.ok_or_else(|| {
+                        Error::new(
+                            ruby.exception_arg_error(),
+                            format!(
+                                "bc_segments_data entry {i} has no \"bc\" (or \"bc_value\")"
+                            ),
+                        )
+                    })?,
                 };
                 out.push(BCSegmentData {
                     velocity_min: seg.fetch::<_, f64>("velocity_min_fps")?,
@@ -192,11 +235,22 @@ fn resolve_wind_shear_model(h: &RHash, enable_wind_shear: bool) -> Result<String
 /// Build a fully-populated BallisticInputs from an imperial Ruby hash (imperial -> SI).
 /// Shared by solve, calculate_zero_angle, and monte_carlo.
 fn build_inputs(ruby: &magnus::Ruby, h: &RHash) -> Result<BallisticInputs, Error> {
-    let drag_model = drag_from_str(ruby, &opt_str(h, "drag_model", "G7")?)?;
+    let drag_model = drag_from_str(ruby, &opt_str(h, "drag_model", DEFAULT_DRAG_MODEL)?)?;
     let bullet_diameter_inches: f64 = h.fetch("bullet_diameter_inches")?;
     let bullet_weight_grains: f64 = h.fetch("bullet_weight_grains")?;
+    let muzzle_velocity_fps: f64 = h.fetch("muzzle_velocity_fps")?;
+    // Twist left out: the CLI's default, the Miller twist that gives this bullet a stability
+    // of 2.0 (from its diameter, weight and muzzle velocity), not a fixed 1:10.
+    let twist_rate = match h.lookup::<_, Option<f64>>("twist_rate_inches")? {
+        Some(t) => t,
+        None => ballistics_engine::stability::default_twist_inches(
+            bullet_diameter_inches * INCHES_TO_METERS,
+            bullet_weight_grains * GRAINS_TO_KG,
+            muzzle_velocity_fps * FPS_TO_MPS,
+        ),
+    };
 
-    let bc_seg_data = extract_bc_segments_data(h)?;
+    let bc_seg_data = extract_bc_segments_data(ruby, h)?;
     let enable_wind_shear = opt_bool(h, "enable_wind_shear", false)?;
     let wind_shear_model = resolve_wind_shear_model(h, enable_wind_shear)?;
 
@@ -206,14 +260,14 @@ fn build_inputs(ruby: &magnus::Ruby, h: &RHash) -> Result<BallisticInputs, Error
         bullet_diameter: bullet_diameter_inches * INCHES_TO_METERS,
         bullet_mass: bullet_weight_grains * GRAINS_TO_KG,
         bullet_length: h.fetch::<_, f64>("bullet_length_inches")? * INCHES_TO_METERS,
-        muzzle_velocity: h.fetch::<_, f64>("muzzle_velocity_fps")? * FPS_TO_MPS,
+        muzzle_velocity: muzzle_velocity_fps * FPS_TO_MPS,
         sight_height: h.fetch::<_, f64>("sight_height_inches")? * INCHES_TO_METERS,
         target_distance: h.fetch::<_, f64>("zero_distance_yards")? * YARDS_TO_METERS,
         // geometry / aim
         shooting_angle: opt_f64(h, "shooting_angle_degrees", 0.0)? * DEGREES_TO_RADIANS,
         muzzle_angle: opt_f64(h, "muzzle_angle_degrees", 0.0)? * DEGREES_TO_RADIANS,
         azimuth_angle: opt_f64(h, "azimuth_angle_degrees", 0.0)? * DEGREES_TO_RADIANS,
-        twist_rate: opt_f64(h, "twist_rate_inches", 10.0)?, // inches/turn, NOT SI
+        twist_rate, // inches/turn, NOT SI
         is_twist_right: opt_bool(h, "is_right_twist", true)?,
         caliber_inches: bullet_diameter_inches,
         weight_grains: bullet_weight_grains,
@@ -237,8 +291,13 @@ fn build_inputs(ruby: &magnus::Ruby, h: &RHash) -> Result<BallisticInputs, Error
         tipoff_decay_distance: opt_f64(h, "tipoff_decay_distance_yards", 50.0)? * YARDS_TO_METERS,
         // powder sensitivity
         use_powder_sensitivity: opt_bool(h, "use_powder_sensitivity", false)?,
-        powder_temp_sensitivity: opt_f64(h, "powder_temp_sensitivity", 0.0)?, // (m/s)/C
-        powder_temp: (opt_f64(h, "powder_temp_f", 59.0)? - 32.0) * 5.0 / 9.0,
+        // (m/s)/C, NOT fps/F
+        powder_temp_sensitivity: opt_f64(
+            h,
+            "powder_temp_sensitivity",
+            DEFAULT_POWDER_SENSITIVITY_MPS_PER_C,
+        )?,
+        powder_temp: (opt_f64(h, "powder_temp_f", DEFAULT_POWDER_TEMP_F)? - 32.0) * 5.0 / 9.0,
         powder_temp_curve: extract_powder_curve(h)?,
         powder_curve_temp_c: h
             .lookup::<_, Option<f64>>("powder_curve_temp_f")?
@@ -278,6 +337,13 @@ fn build_inputs(ruby: &magnus::Ruby, h: &RHash) -> Result<BallisticInputs, Error
 
 /// Calculate a trajectory from an imperial Ruby hash. Returns a Ruby hash.
 ///
+/// A key left out flies the CLI's `trajectory` default (README "API Reference" lists each):
+/// G1, the Miller twist, 1000 yd of range, 59 °F / 29.92 inHg / 50 % air at sea level,
+/// adaptive RK45. Two differ from the CLI and are kept: the bore sits at 0 with the ground
+/// 100 m below it, so the flight never stops at the ground (the CLI's bore is 60 in up and the
+/// flight stops at the ground unless `--ignore-ground-impact`), and the muzzle angle is flown
+/// as given.
+///
 /// By default the stated `muzzle_angle_degrees` is flown as given (0 = a level bore) and
 /// `zero_distance_yards` is not used to aim. With `"auto_zero" => true` and a muzzle angle of 0,
 /// the angle that zeroes on the LINE OF SIGHT at `zero_distance_yards` is solved first (same
@@ -292,6 +358,7 @@ fn solve_trajectory(ruby: &magnus::Ruby, h: RHash) -> Result<RHash, Error> {
     let mut inputs = build_inputs(ruby, &h)?;
     let wind = build_wind(&h)?;
     let (atmosphere, presence) = build_atmosphere(&h)?;
+    fly_in_air(&mut inputs, &atmosphere);
     let line_of_sight_m = inputs.muzzle_height + inputs.sight_height;
 
     if opt_bool(&h, "auto_zero", false)? && inputs.muzzle_angle == 0.0 {
@@ -327,9 +394,10 @@ fn solve_trajectory(ruby: &magnus::Ruby, h: RHash) -> Result<RHash, Error> {
     if !segs.is_empty() {
         solver.set_wind_segments(segs);
     }
-    if let Some(mr) = h.lookup::<_, Option<f64>>("max_range_yards")? {
-        solver.set_max_range(mr * YARDS_TO_METERS);
-    }
+    let max_range_yards = h
+        .lookup::<_, Option<f64>>("max_range_yards")?
+        .unwrap_or(DEFAULT_MAX_RANGE_YARDS);
+    solver.set_max_range(max_range_yards * YARDS_TO_METERS);
     if let Some(ts) = h.lookup::<_, Option<f64>>("time_step_seconds")? {
         solver.set_time_step(ts);
     }
@@ -424,7 +492,7 @@ fn solve_trajectory(ruby: &magnus::Ruby, h: RHash) -> Result<RHash, Error> {
 /// zeroes on the line of sight, as the CLI's `ballistics zero` does; the bore line is one
 /// sight height below it.
 fn calculate_zero_angle(ruby: &magnus::Ruby, h: RHash) -> Result<RHash, Error> {
-    let inputs = build_inputs(ruby, &h)?;
+    let mut inputs = build_inputs(ruby, &h)?;
     let target_yd: f64 = h.fetch("target_distance_yards")?;
     let target_offset_in: f64 = h.lookup2("target_height_inches", 0.0)?;
     // The engine takes an ABSOLUTE height in the sight-line frame (bore at muzzle_height, line
@@ -433,6 +501,7 @@ fn calculate_zero_angle(ruby: &magnus::Ruby, h: RHash) -> Result<RHash, Error> {
         inputs.muzzle_height + inputs.sight_height + target_offset_in * INCHES_TO_METERS;
     let wind = build_wind(&h)?;
     let (atmosphere, presence) = build_atmosphere(&h)?;
+    fly_in_air(&mut inputs, &atmosphere);
 
     let rad = calculate_zero_angle_with_station_presence(
         inputs,
@@ -458,12 +527,28 @@ fn calculate_zero_angle(ruby: &magnus::Ruby, h: RHash) -> Result<RHash, Error> {
 
 /// Monte Carlo dispersion. Reads `base_inputs` sub-hash (or the top-level hash) for the
 /// bullet, plus std-dev params, and returns per-shot ranges/velocities/positions + hit prob.
+///
+/// The geometry and air left out are the CLI's `monte-carlo`: the bore 1.5 m above the ground,
+/// the ground at 0, 59 °F / 1013.25 hPa / 50 % at sea level (an `atmosphere` hash is not read).
+/// The spreads left out are this binding's own, not the CLI's: num_simulations 1000 (the
+/// CLI's too), velocity 0 fps (CLI 1.0), angle 0.001 rad (CLI 0.1 deg = 0.001745 rad),
+/// azimuth 0.001 rad (CLI half the angle SD), BC 0.01 (the CLI's too), wind speed 0 mph
+/// (CLI 1.0). hit_radius_inches 11.81 (0.3 m) is the CLI's `--target-radius` default.
 fn monte_carlo(ruby: &magnus::Ruby, h: RHash) -> Result<RHash, Error> {
     let base = match h.lookup::<_, Option<RHash>>("base_inputs")? {
         Some(b) => b,
         None => h,
     };
-    let inputs = build_inputs(ruby, &base)?;
+    let mut inputs = build_inputs(ruby, &base)?;
+    // The CLI's `monte-carlo` geometry for what the hash leaves out: the bore 1.5 m above the
+    // ground and the ground at 0, so a trial that reaches the ground ends there. (`solve` and
+    // `calculate_zero_angle` keep a bore at 0 and the ground 100 m below it.)
+    if base.lookup::<_, Option<f64>>("muzzle_height_inches")?.is_none() {
+        inputs.muzzle_height = MONTE_CARLO_BORE_HEIGHT_M;
+    }
+    if base.lookup::<_, Option<f64>>("ground_threshold_yards")?.is_none() {
+        inputs.ground_threshold = MONTE_CARLO_GROUND_M;
+    }
 
     let params = MonteCarloParams {
         num_simulations: opt_usize(&h, "num_simulations", 1000)?,

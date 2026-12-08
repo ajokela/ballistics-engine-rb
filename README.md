@@ -2,6 +2,83 @@
 
 High-performance ballistics calculations library for Ruby, powered by Rust.
 
+## Updating from 0.51.1
+
+0.52.0 gives a key you leave out the value the CLI uses when you leave out the same flag,
+wherever the two gave different answers for the same load. The numbers below are from runs of
+0.51.1 and 0.52.0 on the Quick Start load (168 gr .308, G7 BC 0.223, 2650 fps, 1.5 in sight
+height, `auto_zero` at 100 yd, 10 mph from 90°, 72 °F / 29.31 inHg / 50 % / 600 ft), with
+one key changed as stated.
+
+**What moves.**
+- **`drag_model` left out is `"G1"`** (it was `"G7"`), as the CLI. The Quick Start load
+  without its `drag_model` line now reads BC 0.223 as a G1 BC: at 600 yd the drop is
+  167.37 in (was 102.03) and the velocity 1037.5 fps (was 1610.5). A BC published for G7
+  needs `"drag_model" => "G7"`.
+- **`max_range_yards` left out is 1000 yd** (it was 1000 m, 1093.6 yd), as the CLI. The Quick
+  Start prints `Max range: 1000.0 yd` (was 1093.6), a time of flight of 1.790 s (was 2.056) and
+  an impact velocity of 1082.3 fps (was 1035.3). The points up to 1000 yd do not move (drop at
+  1000 yd 427.88 in both).
+- **No `atmosphere` hash flies 59 °F and 29.92 inHg** (1013.21 hPa), the CLI's imperial
+  default and the same air as an empty `atmosphere` hash. It flew 1013.25 hPa. The Quick Start
+  load without its `atmosphere` drops 444.6734 in at 1000 yd (was 444.6913).
+- **`twist_rate_inches` left out is the CLI's twist**: the Miller twist that gives the bullet a
+  stability of 2.0 from its diameter, weight and muzzle velocity, 1:11.66 for the Quick Start
+  bullet. It was 1:10. The twist acts only through the spin effects: with
+  `use_enhanced_spin_drift` the Quick Start bullet drifts 11.468 in at 1000 yd (was 14.027).
+- **The powder model reads the shot's air.** `atmosphere.temperature_f` never reached it: it
+  always read 59 °F. And its two defaults are the CLI's: `powder_temp_sensitivity` left out is
+  0.54864 m/s per °C, which is 1 fps per °F (it was 0, so switching the model on alone did
+  nothing), and `powder_temp_f` left out is 70 °F (it was 59). At the Quick Start's 72 °F the
+  muzzle velocity is now:
+
+  | Powder keys | 0.51.1 | 0.52.0 |
+  |---|---|---|
+  | `use_powder_sensitivity` alone | 2650.000 fps | 2652.000 fps |
+  | that, `powder_temp_sensitivity` 0.54864 and `powder_temp_f` 59 | 2650.000 fps | 2663.000 fps |
+  | `powder_temp_curve` `[[32, 2600], [100, 2700]]` | 2639.706 fps (read at 59 °F) | 2658.824 fps (read at 72 °F) |
+
+  Note the unit of `powder_temp_sensitivity`: m/s per °C, not fps per °F.
+  `monte_carlo` flies 59 °F air and reads no `atmosphere` hash, so there
+  `use_powder_sensitivity` alone now takes 11 fps off: a level Quick Start trial with every
+  spread at 0 ends at 430.27 yd at 1839.6 fps, the same as a stated 2639 fps (in 0.51.1 it
+  was the same as 2650 fps).
+- **`auto_zero` and `calculate_zero_angle` move with it**: they solve the zero at the velocity
+  the powder model gives in the shot's air, as the CLI's `trajectory --auto-zero` does. The
+  Quick Start load with `use_powder_sensitivity` and `powder_temp_f` 32 (a velocity measured at
+  32 °F) leaves the muzzle at 2690.0 fps in its 72 °F air (was 2650.0) and zeroes at 600 yd at
+  19.5254 MOA (was 20.1627).
+- **`monte_carlo` flies the CLI's `monte-carlo` geometry** when the hash leaves it out: the bore
+  1.5 m above the ground and the ground at 0, so a trial ends where it lands. It flew a bore at
+  0 with the ground 100 m below it. With every spread at 0, a level shot of the Quick Start load
+  now ends at 431.94 yd at 1845.8 fps (it ran to 1997.15 yd, at 741.7 fps), and
+  `ranges_yards` and `impact_velocities_fps` move with it. A target past the point where the
+  shots land is now missed by every trial, as in the CLI: the 0.51.1 Monte Carlo example below
+  (a level bore and a 1000 yd target) now reports 0 %, so the example now flies the zero angle.
+- No `drag_model` string moves: the strings 0.51.1 read (`G1`, `G7`, `G8`, any letter case) are
+  read the same way.
+
+**What is new.**
+- `drag_model` takes every model the CLI's `--drag-model` does: `G2`, `G5`, `G6`, `GI`, `GS`
+  and `RA4` too, in any letter case. They raised `ArgumentError`.
+- The API reference below now states every default and which ones match the CLI.
+
+**Newly erroring calls.**
+- A `bc_segments_data` hash entry with neither `bc` nor `bc_value` raises `ArgumentError`. It
+  flew a BC of 0: the trajectory stopped 0.055 yd out after 100 s.
+- With `drag_model` left out, `auto_zero` and `calculate_zero_angle` can raise
+  `RuntimeError` ("Unable to find zero angle") for a long zero that a G7 reading of the BC
+  reached and a G1 reading does not. In a sweep of 1,200 calls (`solve`, `calculate_zero_angle`
+  and `monte_carlo`; 1200 to 3200 fps, BC 0.15 to 0.5, zero 100 to 2500 yd, with and without
+  `drag_model`, sampling, spin drift, powder at -20 °F, 9000 ft), 31 calls newly raised: all had
+  `drag_model` left out and a zero at 1,500 or 2,500 yd. None with `drag_model` given did. Pass
+  the BC's drag model.
+- A `drag_model` that is not a model still raises `ArgumentError`, now worded as the CLI's
+  refusal: `invalid value 'G9' for 'drag_model' [possible values: g1, g2, g5, g6, g7, g8, gi,
+  gs, ra4]` (it said `Invalid drag_model, must be G1, G7, or G8`). No string that was read is
+  refused.
+- Nothing else: no other key changes meaning, and no other call in that sweep newly raised.
+
 ## Updating from 0.51.0
 
 **What moves.** `BallisticsEngine.calculate_zero_angle` took `target_height_inches` as the height
@@ -39,7 +116,7 @@ of sight raised no new non-convergence in a 1,152-case sweep of velocity, BC, ze
 ## Features
 
 - **4-DOF Trajectory Modeling** - Complete trajectory calculations with realistic physics
-- **Multiple Drag Models** - G1, G7, and G8 ballistic coefficients
+- **Multiple Drag Models** - G1, G2, G5, G6, G7, G8, GI, GS and RA4 ballistic coefficients
 - **Wind Deflection** - Accurate wind drift calculations
 - **Atmospheric Effects** - Temperature, pressure, humidity, and altitude compensation
 - **Unit Conversion** - Automatic handling of imperial/metric conversions
@@ -74,8 +151,8 @@ The API is hash-in / hash-out — pass a hash of imperial-unit parameters, get a
 ```ruby
 require 'ballistics_engine'
 
-# 168gr .308 with a 10 mph crosswind
-result = BallisticsEngine.solve(
+# 168gr .308
+inputs = {
   "bc"                     => 0.223,   # G7 BC
   "bullet_weight_grains"   => 168.0,
   "muzzle_velocity_fps"    => 2650.0,
@@ -83,15 +160,19 @@ result = BallisticsEngine.solve(
   "bullet_length_inches"   => 1.2,
   "sight_height_inches"    => 1.5,
   "zero_distance_yards"    => 100.0,
-  "drag_model"             => "G7",    # G1 | G7 | G8
+  "drag_model"             => "G7"     # G1 (the default, as the CLI) | G7 | G2 G5 G6 G8 GI GS RA4
+}
+
+# With a 10 mph crosswind
+result = BallisticsEngine.solve(inputs.merge(
   # Zero on the line of sight at zero_distance_yards, then fly (as the CLI's
   # `trajectory --auto-zero` does). Without it the bullet flies muzzle_angle_degrees, a level bore by default.
-  "auto_zero"              => true,
+  "auto_zero"  => true,
   "wind"       => { "speed_mph" => 10.0, "direction_degrees" => 90.0 },
   # Readings: pass the ones you have and leave the rest out (see "Atmosphere" below).
   "atmosphere" => { "temperature_f" => 72.0, "pressure_inhg" => 29.31,
                     "humidity_percent" => 50.0, "altitude_feet" => 600.0 }
-)
+))
 
 puts "Max range:       #{result['max_range_yards'].round(1)} yd"
 puts "Time of flight:  #{result['time_of_flight'].round(3)} s"
@@ -140,19 +221,26 @@ BallisticsEngine.solve(inputs.merge(
 z = BallisticsEngine.calculate_zero_angle(inputs.merge("target_distance_yards" => 1000.0))
 puts "zero: #{z['zero_angle_moa'].round(2)} MOA"
 
+# monte_carlo solves no zero: fly the angle that zeroes at the target, or a level bore
+# lands on the ground (1.5 m below it) long before 600 yd and every trial misses.
+z600 = BallisticsEngine.calculate_zero_angle(inputs.merge("target_distance_yards" => 600.0))
 mc = BallisticsEngine.monte_carlo(inputs.merge(
+  "muzzle_angle_degrees" => z600["zero_angle_degrees"],
   "num_simulations"      => 1000,
   "velocity_std_dev_fps" => 10.0,
   "bc_std_dev"           => 0.01,
-  "target_distance_yards"=> 1000.0
+  "target_distance_yards"=> 600.0
 ))
-puts "hit probability: #{(mc['hit_probability'] * 100).round(1)}%"
+puts "hit probability: #{(mc['hit_probability'] * 100).round(1)}%"   # 11 to 15 % (fresh randomness each call)
 ```
 
 ## API Reference
 
 All functions live on the `BallisticsEngine` module and take a single hash with **string
 keys** in imperial units. Unknown keys are ignored; only the seven marked required are needed.
+A key left out takes the default listed below. "As the CLI" marks a default that is what the
+`ballistics` CLI uses when the same flag is left out (imperial units); where the two differ,
+the CLI's is given.
 
 ### `BallisticsEngine.solve(hash) => hash`
 
@@ -170,29 +258,47 @@ A zero that cannot be found raises `RuntimeError`.
 muzzle height, 0 by default), `velocity_fps`, `energy_ftlbs` and `drop_inches` (inches below the line of sight at
 `muzzle_height + sight_height`; negative = above it).
 
-**Optional (selected):**
-- Aim/geometry: `drag_model`("G7"), `shooting_angle_degrees`, `muzzle_angle_degrees`(0, a level bore; flown as given),
-  `auto_zero`(false; see below),
-  `twist_rate_inches`(10), `is_right_twist`(true), `muzzle_height_inches`, `target_height_inches`.
-- Wind: `wind` = `{speed_mph, direction_degrees}`; `wind_segments` = `[[speed_mph, angle_deg, until_yards], ...]`.
-- Atmosphere: `atmosphere` = `{temperature_f, pressure_inhg, humidity_percent, altitude_feet}`.
-  `pressure_inhg` is absolute station pressure, not a sea-level-corrected altimeter setting.
-  See "Atmosphere readings" below.
-- BC: `use_bc_segments`, `bc_segments_data` (see above), `bc_segments` = `[[mach, bc], ...]`.
-- Coriolis: `enable_coriolis`, `latitude_degrees`, `shot_direction_degrees`.
-- Physics flags: `enable_advanced_effects`, `enable_magnus`, `enable_aerodynamic_jump`,
-  `use_enhanced_spin_drift`, `use_form_factor`, `use_cluster_bc`, `enable_pitch_damping`,
-  `enable_precession_nutation`, `enable_wind_shear` (+ `wind_shear_model`), `use_rk4`, `use_adaptive_rk45`.
-  Leaving `wind_shear_model` out picks `"power_law"` (the CLI's default model) when
-  `enable_wind_shear` is true and `"none"` when it is false; a model you pass, `"none"`
-  included, is used exactly as given.
-- Powder: `use_powder_sensitivity`, `powder_temp_sensitivity`, `powder_temp_f`,
-  `powder_temp_curve` = `[[temp_f, velocity_fps], ...]`, `powder_curve_temp_f`.
-- Sampling/solver: `enable_trajectory_sampling`, `sample_interval_yards`, `max_range_yards`, `time_step_seconds`.
+**Optional keys and their defaults:**
+
+| Key | Default |
+|---|---|
+| `drag_model` | `"G1"`, as the CLI. Any of G1, G2, G5, G6, G7, G8, GI, GS and RA4, in any letter case, as the CLI's `--drag-model`; anything else raises `ArgumentError`. |
+| `muzzle_angle_degrees` | 0, a level bore, flown as given, as the CLI's `trajectory` without `--auto-zero` |
+| `auto_zero` | false (see above) |
+| `shooting_angle_degrees`, `azimuth_angle_degrees` | 0, as the CLI |
+| `twist_rate_inches` | the Miller twist that gives the bullet a stability of 2.0 from its diameter, weight and muzzle velocity (1:11.66 for the Quick Start bullet), as the CLI. It acts only through the spin effects. |
+| `is_right_twist` | true, as the CLI |
+| `muzzle_height_inches` | 0. The CLI's bore is 60 in above the ground. |
+| `ground_threshold_yards` | -109.36 (100 m below a bore at 0): the flight never stops at the ground. The CLI stops at the ground (0, 60 in below its bore) unless `--ignore-ground-impact`; pass `"muzzle_height_inches" => 60.0, "ground_threshold_yards" => 0.0` to fly that. |
+| `target_height_inches` | 0 |
+| `max_range_yards` | 1000, as the CLI |
+| `time_step_seconds` | 0.001, as the CLI. The default adaptive RK45 integrator chooses its own steps and ignores it. |
+| `use_rk4`, `use_adaptive_rk45` | true and true: adaptive RK45, as the CLI. `use_adaptive_rk45` false is fixed-step RK4; `use_rk4` false is Euler. |
+| `wind` | no wind. In the hash, `speed_mph` 0 and `direction_degrees` 0 (wind FROM, 0 = a headwind, 90 = from the right), as the CLI's `trajectory`. |
+| `wind_segments` | none: `[[speed_mph, angle_degrees, until_yards], ...]` |
+| `atmosphere` | none, the same as `{}`: 59 °F, 29.92 inHg (absolute station pressure), 50 % humidity, 0 ft, as the CLI. See "Atmosphere readings" below. |
+| `enable_coriolis` | false; needs `latitude_degrees` (none) and takes `shot_direction_degrees` (0 = north), as the CLI |
+| `enable_advanced_effects`, `enable_magnus`, `enable_aerodynamic_jump`, `use_enhanced_spin_drift`, `use_form_factor`, `use_cluster_bc`, `enable_pitch_damping`, `enable_precession_nutation`, `enable_wind_shear` | false, as the CLI |
+| `wind_shear_model` | `"power_law"` when `enable_wind_shear` is true, `"none"` when it is false, as the CLI. A model you pass, `"none"` included, is used as given. |
+| `use_powder_sensitivity` | false, as the CLI |
+| `powder_temp_sensitivity` | 0.54864, in **m/s per °C** (not fps per °F): 1 fps per °F, as the CLI |
+| `powder_temp_f` | 70, the temperature the stated velocity was measured at, as the CLI |
+| `powder_temp_curve` | none: `[[temp_f, velocity_fps], ...]`. It applies whether or not `use_powder_sensitivity` is set, as the CLI. |
+| `powder_curve_temp_f` | the air temperature (`atmosphere.temperature_f`), as the CLI |
+| `tipoff_yaw_degrees` | 0. The CLI has no tip-off yaw. |
+| `tipoff_decay_distance_yards` | 50 (45.72 m; the engine's own default is 50 m). With no tip-off yaw it changes nothing. |
+| `enable_trajectory_sampling` | false, as the CLI |
+| `sample_interval_yards` | 10.94 (10 m), as the CLI |
+| `use_bc_segments` | false; `bc_segments` = `[[mach, bc], ...]` and `bc_segments_data` (see above) none, as the CLI |
+| `manufacturer`, `bullet_model`, `bullet_id`, `bullet_cluster` | none |
+
+The powder model reads the shot's air temperature (`atmosphere.temperature_f`, 59 °F when
+left out).
 
 **Returns:** `max_range_yards`, `max_height_yards`, `time_of_flight`, `impact_velocity_fps`,
-`impact_energy_ftlbs`, `points` (array of `{time, x, y, z, velocity_fps, energy_ftlbs}` — x=range,
-y=drop, z=windage, in yards). Present when enabled: `sampled_points`, `aerodynamic_jump`,
+`impact_energy_ftlbs`, `points` (array of `{time, x, y, z, velocity_fps, energy_ftlbs,
+drop_inches}` — x = range, y = height on the muzzle-height scale, z = windage, in yards; see
+"Points" above). Present when enabled: `sampled_points`, `aerodynamic_jump`,
 `angular_state`, `max_yaw_angle_rad`, `max_precession_angle_rad`, `min_pitch_damping`, `transonic_mach`.
 
 #### Atmosphere readings
@@ -276,14 +382,33 @@ non-convergence.
 
 ### `BallisticsEngine.monte_carlo(hash) => hash`
 
-Bullet keys (optionally nested under `base_inputs`) plus std-dev params:
-`num_simulations`(1000), `velocity_std_dev_fps`, `angle_std_dev_radians`, `bc_std_dev`,
-`wind_speed_std_dev_mph`, `azimuth_std_dev_radians`, `target_distance_yards`,
-`base_wind_speed_mph`, `base_wind_direction_degrees`, `hit_radius_inches`(≈11.8).
+Bullet keys (optionally nested under `base_inputs`), with the defaults of `solve`, plus the
+spreads and the target. It solves no zero: it flies `muzzle_angle_degrees`.
+
+| Key | Default | The CLI's `monte-carlo` |
+|---|---|---|
+| `num_simulations` | 1000 | 1000 |
+| `velocity_std_dev_fps` | 0 | 1.0 |
+| `angle_std_dev_radians` | 0.001 (0.0573°) | 0.1° (0.001745 rad) |
+| `azimuth_std_dev_radians` | 0.001 | half the angle SD (0.05°, 0.000873 rad) |
+| `bc_std_dev` | 0.01 | 0.01 |
+| `wind_speed_std_dev_mph` | 0 | 1.0 |
+| wind direction SD | 0 (no key) | 0 |
+| `base_wind_speed_mph`, `base_wind_direction_degrees` | 0, 0 (the `wind` hash is not read) | 0, 0 |
+| `target_distance_yards` | none: the trials are compared where the undisturbed shot ends | none, and then no hit probability |
+| `hit_radius_inches` | 11.81 (0.3 m) | 0.3 m |
+| `muzzle_height_inches`, `ground_threshold_yards` | the bore 1.5 m (59.06 in) above the ground, the ground at 0: a trial ends where it lands | the same |
+| air | 59 °F, 1013.25 hPa, 50 %, sea level; an `atmosphere` hash is not read | the same (`--humidity` 50) |
+| seed | none: every call draws fresh randomness | none unless `--seed` |
+
+The spreads are this gem's own. To run the CLI's, pass `"velocity_std_dev_fps" => 1.0,
+"angle_std_dev_radians" => 0.1 * Math::PI / 180, "azimuth_std_dev_radians" => 0.05 * Math::PI /
+180, "bc_std_dev" => 0.01, "wind_speed_std_dev_mph" => 1.0`.
+
 Returns `ranges_yards`, `impact_velocities_fps`, `impact_positions`
-(`[{vertical_inches, lateral_inches}, ...]`), `hit_probability`, `num_simulations`.
-It has no atmosphere input: every simulation flies sea-level standard air, and an
-`atmosphere` hash is ignored.
+(`[{vertical_inches, lateral_inches}, ...]`, each from the undisturbed shot's point at the
+target), `hit_probability` (the share of trials within `hit_radius_inches` of that point) and
+`num_simulations`.
 ## Development
 
 After checking out the repo, run `bundle install` to install dependencies.

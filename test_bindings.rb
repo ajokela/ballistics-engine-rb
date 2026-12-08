@@ -48,7 +48,10 @@ z = BallisticsEngine.calculate_zero_angle(inputs.merge("target_distance_yards" =
 puts "   zero angle: #{z['zero_angle_moa'].round(2)} MOA"
 
 puts "\n5. Monte Carlo"
+# monte_carlo solves no zero: fly the 1000 yd zero angle from step 4, or a level bore lands
+# on the ground long before the target and every trial misses.
 mc = BallisticsEngine.monte_carlo(inputs.merge(
+  "muzzle_angle_degrees" => z["zero_angle_degrees"],
   "num_simulations" => 500, "velocity_std_dev_fps" => 10.0, "target_distance_yards" => 1000.0
 ))
 puts "   simulations:     #{mc['num_simulations']}"
