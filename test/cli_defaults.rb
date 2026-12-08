@@ -4,7 +4,9 @@
 # number comes from the CLI on the same load, run as noted: `ballistics <command> -v 2700
 # -b 0.475 -m 168 -d 0.308`, which is a 168 gr .308 at 2700 fps with the CLI's 2 in sight
 # height. A bore 60 in above the ground with no ground stop (`muzzle_height_inches` 60,
-# `ground_threshold_yards` -1e9) is the CLI's `--ignore-ground-impact` flight.
+# `ground_threshold_yards` -1e9) is the CLI's `--ignore-ground-impact` flight. The load names
+# G1, the CLI's `-b` default: a BC is never flown without its drag model, so `drag_model` has no
+# default (bc_needs_drag_model.rb).
 
 require "ballistics_engine"
 
@@ -21,7 +23,7 @@ end
 LOAD = {
   "bc" => 0.475, "bullet_weight_grains" => 168.0, "muzzle_velocity_fps" => 2700.0,
   "bullet_diameter_inches" => 0.308, "bullet_length_inches" => 1.2,
-  "sight_height_inches" => 2.0, "zero_distance_yards" => 100.0
+  "sight_height_inches" => 2.0, "zero_distance_yards" => 100.0, "drag_model" => "G1"
 }.freeze
 CLI_FLIGHT = LOAD.merge("muzzle_height_inches" => 60.0, "ground_threshold_yards" => -1e9).freeze
 
@@ -33,13 +35,13 @@ def muzzle_fps(h)
   BallisticsEngine.solve(h.merge("max_range_yards" => 100.0))["points"][0]["velocity_fps"]
 end
 
-# 1. drag_model left out is G1. `zero --target-distance 100`: 1.2512207031250004 mrad (G7, the
-#    old default, is 1.23443603515625).
+# 1. G1 is the CLI's `-b` default. `zero --target-distance 100`: 1.2512207031250004 mrad (G7
+#    is 1.23443603515625).
 z = zero_mrad(LOAD)
-failures += check(close?(z, 1.2512207031250004, 1e-12), "zero with no drag_model is the CLI's G1 zero (#{z} mrad)")
-failures += check(z == zero_mrad(LOAD.merge("drag_model" => "G1")), "no drag_model equals \"G1\"")
+failures += check(close?(z, 1.2512207031250004, 1e-12), "G1 zero is the CLI's G1 zero (#{z} mrad)")
+failures += check(close?(zero_mrad(LOAD.merge("drag_model" => "G7")), 1.23443603515625, 1e-12), "G7 zero is the CLI's --drag-model g7 zero")
 
-# 2. max_range_yards, drag_model and the atmosphere left out fly the CLI's trajectory:
+# 2. max_range_yards and the atmosphere left out fly the CLI's trajectory:
 #    `trajectory --auto-zero 100 --ignore-ground-impact` ends at 1000 yd, time of flight
 #    1.7000089689225424 s, 1199.6894647910087 fps, y -9.11091071120966 yd. The same numbers
 #    come back to the last digit, so the tolerances only absorb a last-bit difference.

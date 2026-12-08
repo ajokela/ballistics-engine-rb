@@ -56,3 +56,12 @@ jobs:
 
       - name: Humidity test (percent unit, engine validation surfaces as RuntimeError)
         run: ruby test/humidity.rb
+
+      - name: CLI defaults test (a key left out flies the CLI's default)
+        run: ruby test/cli_defaults.rb
+
+      - name: Input handling test (strict strings and booleans, unread-key warnings, Monte Carlo keys)
+        run: ruby test/input_handling.rb
+
+      - name: BC needs drag model test (a BC is never flown without its model)
+        run: ruby test/bc_needs_drag_model.rb

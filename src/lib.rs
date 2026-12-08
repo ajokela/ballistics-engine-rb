@@ -1,8 +1,8 @@
-use magnus::{Error, RArray, RHash, function};
+use magnus::{function, prelude::*, r_hash::ForEach, Error, RArray, RHash, RString, Ruby, Symbol, Value};
 use ballistics_engine::{
     AtmosphericConditions, BCSegmentData, BallisticInputs, DragModel, MonteCarloParams,
     StationAtmospherePresence, TrajectorySolver, WindConditions,
-    calculate_zero_angle_with_station_presence, run_monte_carlo,
+    calculate_zero_angle_with_station_presence, run_monte_carlo_with_station_presence,
 };
 use ballistics_engine::wind::WindSegment;
 
@@ -20,8 +20,15 @@ const METERS_TO_INCHES: f64 = 39.37007874;
 
 // Defaults taken from the CLI, so that a key left out flies what the CLI flies when the same
 // flag is left out.
-/// `drag_model` left out: the CLI's `--drag-model` default.
-const DEFAULT_DRAG_MODEL: &str = "G1";
+/// The refusal every hash function gives a `bc` without its `drag_model` (the owner's rule: a BC
+/// is never flown without the drag model the caller named). The CLI is unchanged: its `-b`
+/// without `--drag-model` is G1, as it always was.
+fn bc_without_drag_model(bc_key: &str, bc: &str) -> String {
+    format!(
+        "{bc_key} {bc} was given without drag_model; a BC means nothing without the drag model \
+         it was published for, so pass drag_model (g1, g2, g5, g6, g7, g8, gi, gs or ra4)."
+    )
+}
 /// `max_range_yards` left out: the CLI's `trajectory --max-range` default, 1000 yd.
 const DEFAULT_MAX_RANGE_YARDS: f64 = 1000.0;
 /// `powder_temp_sensitivity` left out: the CLI's 1 fps per degree F, in this key's unit, m/s
@@ -36,20 +43,199 @@ const DEFAULT_PRESSURE_INHG: f64 = 29.92;
 /// the ground at 0, so a trial that falls to the ground ends there.
 const MONTE_CARLO_BORE_HEIGHT_M: f64 = 1.5;
 const MONTE_CARLO_GROUND_M: f64 = 0.0;
+/// `monte_carlo` pressure left out: the CLI's `monte-carlo` air, 1013.25 hPa (it has no
+/// `--pressure`). `solve` and `calculate_zero_angle` take the CLI's imperial 29.92 inHg.
+const MONTE_CARLO_PRESSURE_HPA: f64 = 1013.25;
+
+/// The names `wind_shear_model` takes, each with the model it flies: the CLI's
+/// `--wind-shear-model` names and aliases (`WindShearModelArg`), matched in any letter case.
+const WIND_SHEAR_MODELS: &[(&str, &str)] = &[
+    ("none", "none"),
+    ("logarithmic", "logarithmic"),
+    ("power_law", "power_law"),
+    ("power-law", "power_law"),
+    ("powerlaw", "power_law"),
+    ("exponential", "power_law"),
+    ("ekman_spiral", "ekman_spiral"),
+    ("ekman-spiral", "ekman_spiral"),
+    ("ekman", "ekman_spiral"),
+    ("custom_layers", "custom_layers"),
+    ("custom-layers", "custom_layers"),
+    ("custom", "custom_layers"),
+];
+
+// The keys each function reads. A key a function does not read is not an error (a caller may
+// pass one hash to several functions), but it is never silently ignored either: `warn_unread`
+// names it, with the nearest key it reads when one is within two edits.
+
+/// Read by `build_inputs`, `build_wind` and `build_atmosphere`, so by every function.
+const SHOT_KEYS: &[&str] = &[
+    "bc", "bullet_weight_grains", "muzzle_velocity_fps", "bullet_diameter_inches",
+    "bullet_length_inches", "sight_height_inches", "zero_distance_yards", "drag_model",
+    "shooting_angle_degrees", "azimuth_angle_degrees", "twist_rate_inches", "is_right_twist",
+    "muzzle_height_inches", "target_height_inches", "ground_threshold_yards",
+    "enable_aerodynamic_jump", "enable_advanced_effects", "enable_magnus", "enable_coriolis",
+    "latitude_degrees", "shot_direction_degrees", "use_enhanced_spin_drift", "use_form_factor",
+    "use_cluster_bc", "enable_pitch_damping", "enable_precession_nutation", "use_rk4",
+    "use_adaptive_rk45", "tipoff_yaw_degrees", "tipoff_decay_distance_yards",
+    "use_powder_sensitivity", "powder_temp_sensitivity", "powder_temp_f", "powder_temp_curve",
+    "powder_curve_temp_f", "enable_wind_shear", "wind_shear_model", "use_bc_segments",
+    "bc_segments", "bc_segments_data", "manufacturer", "bullet_model", "bullet_id",
+    "bullet_cluster", "wind", "atmosphere",
+];
+/// Read by `solve` only.
+const SOLVE_KEYS: &[&str] = &[
+    "muzzle_angle_degrees", "auto_zero", "wind_segments", "max_range_yards", "time_step_seconds",
+    "enable_trajectory_sampling", "sample_interval_yards",
+];
+/// Read by `calculate_zero_angle` only.
+const ZERO_KEYS: &[&str] = &["target_distance_yards"];
+/// Read by `monte_carlo` with the shot (top level, or inside `base_inputs`).
+const MONTE_CARLO_SHOT_KEYS: &[&str] = &["muzzle_angle_degrees", "auto_zero"];
+/// Read by `monte_carlo` at the top level only.
+const MONTE_CARLO_KEYS: &[&str] = &[
+    "num_simulations", "velocity_std_dev_fps", "angle_std_dev_radians", "bc_std_dev",
+    "wind_speed_std_dev_mph", "azimuth_std_dev_radians", "target_distance_yards",
+    "base_wind_speed_mph", "base_wind_direction_degrees", "hit_radius_inches", "base_inputs",
+];
+/// Keys `solve` reads that the engine's Monte Carlo cannot take. `monte_carlo` refuses them
+/// rather than flying without them.
+const MONTE_CARLO_REFUSED: &[(&str, &str)] = &[
+    (
+        "max_range_yards",
+        "every trial flies until it reaches the ground or twice the target distance (at least 2000 m)",
+    ),
+    ("time_step_seconds", "every trial flies the engine's default 0.001 s step"),
+    ("wind_segments", "every trial flies one base wind; give it as \"wind\""),
+];
+const ATMOSPHERE_KEYS: &[&str] = &["temperature_f", "pressure_inhg", "humidity_percent", "altitude_feet"];
+const WIND_KEYS: &[&str] = &["speed_mph", "direction_degrees"];
+const BC_SEGMENT_KEYS: &[&str] = &["velocity_min_fps", "velocity_max_fps", "bc", "bc_value"];
 
 // Typed wrappers around RHash::lookup2 — magnus's lookup2<T,U,V> can't infer the output
 // type V from the default U, so give each call site a concrete return type here.
 fn opt_f64(h: &RHash, key: &str, default: f64) -> Result<f64, Error> {
     h.lookup2(key, default)
 }
+/// A boolean key: `true` or `false`, and nil or left out is the default. Anything else raises
+/// ArgumentError. Before 0.52.0 any value was read by Ruby truthiness, so `"false"`, `0` and
+/// `"no"` all read as true, and nil read as false whatever the default.
 fn opt_bool(h: &RHash, key: &str, default: bool) -> Result<bool, Error> {
-    h.lookup2(key, default)
+    let ruby = Ruby::get_with(*h);
+    match h.get(key) {
+        None => Ok(default),
+        Some(v) if v.is_nil() => Ok(default),
+        Some(v) if v.is_kind_of(ruby.class_true_class()) => Ok(true),
+        Some(v) if v.is_kind_of(ruby.class_false_class()) => Ok(false),
+        Some(v) => Err(Error::new(
+            ruby.exception_arg_error(),
+            format!(
+                "invalid value {} for '{key}' [possible values: true, false]",
+                v.inspect()
+            ),
+        )),
+    }
 }
-fn opt_str(h: &RHash, key: &str, default: &str) -> Result<String, Error> {
-    h.lookup2(key, default.to_string())
+/// True when the hash holds the key with a value other than nil.
+fn given(h: &RHash, key: &str) -> bool {
+    h.get(key).is_some_and(|v| !v.is_nil())
 }
 fn opt_usize(h: &RHash, key: &str, default: usize) -> Result<usize, Error> {
     h.lookup2(key, default)
+}
+
+/// Levenshtein distance, for naming the key a misspelled one was probably meant to be.
+fn edit_distance(a: &str, b: &str) -> usize {
+    let a: Vec<char> = a.chars().collect();
+    let b: Vec<char> = b.chars().collect();
+    let mut prev: Vec<usize> = (0..=b.len()).collect();
+    for i in 1..=a.len() {
+        let mut cur = vec![i; b.len() + 1];
+        for j in 1..=b.len() {
+            let cost = usize::from(a[i - 1] != b[j - 1]);
+            cur[j] = (prev[j] + 1).min(cur[j - 1] + 1).min(prev[j - 1] + cost);
+        }
+        prev = cur;
+    }
+    prev[b.len()]
+}
+
+/// The first key of `valid` nearest to `key`, if it is within two edits.
+fn nearest_key(key: &str, valid: &[&[&'static str]]) -> Option<&'static str> {
+    valid
+        .iter()
+        .flat_map(|set| set.iter().copied())
+        .map(|k| (edit_distance(key, k), k))
+        .filter(|(d, _)| *d <= 2)
+        .min_by_key(|(d, _)| *d)
+        .map(|(_, k)| k)
+}
+
+/// Warn (Kernel#warn) about every key of `h` that `func` does not read. `scope` names the
+/// sub-hash `h` is, if any; `hint` is added to the warning of a key that is valid elsewhere.
+fn warn_unread(
+    ruby: &Ruby,
+    func: &str,
+    scope: Option<&str>,
+    h: &RHash,
+    valid: &[&[&'static str]],
+    misplaced: Option<(&[&[&'static str]], &str)>,
+) -> Result<(), Error> {
+    let mut keys: Vec<Value> = Vec::new();
+    h.foreach(|k: Value, _v: Value| {
+        keys.push(k);
+        Ok(ForEach::Continue)
+    })?;
+    let place = scope.map(|s| format!(" in {s}")).unwrap_or_default();
+    for k in keys {
+        let msg = if let Some(rs) = RString::from_value(k) {
+            let name = rs.to_string()?;
+            if valid.iter().any(|set| set.contains(&name.as_str())) {
+                continue;
+            }
+            let note = match misplaced {
+                Some((elsewhere, why)) if elsewhere.iter().any(|set| set.contains(&name.as_str())) => {
+                    format!(" ({why})")
+                }
+                _ => match nearest_key(&name, valid) {
+                    Some(near) => format!(" (did you mean \"{near}\"?)"),
+                    None => String::new(),
+                },
+            };
+            format!("BallisticsEngine.{func} ignores key \"{name}\"{place}{note}")
+        } else if let Some(sym) = Symbol::from_value(k) {
+            let name = sym.name()?.to_string();
+            let note = match nearest_key(&name, valid) {
+                Some(near) => format!(": did you mean \"{near}\"?"),
+                None => String::new(),
+            };
+            format!("BallisticsEngine.{func} ignores key :{name}{place} (keys are strings{note})")
+        } else {
+            format!("BallisticsEngine.{func} ignores key {}{place} (keys are strings)", k.inspect())
+        };
+        ruby.module_kernel().funcall::<_, _, Value>("warn", (msg,))?;
+    }
+    Ok(())
+}
+
+/// Warn about the unread keys of the sub-hashes every function reads the same way: `wind`,
+/// `atmosphere` and each hash entry of `bc_segments_data`.
+fn warn_unread_shot_parts(ruby: &Ruby, func: &str, h: &RHash) -> Result<(), Error> {
+    if let Some(Some(w)) = h.get("wind").map(RHash::from_value) {
+        warn_unread(ruby, func, Some("\"wind\""), &w, &[WIND_KEYS], None)?;
+    }
+    if let Some(Some(a)) = h.get("atmosphere").map(RHash::from_value) {
+        warn_unread(ruby, func, Some("\"atmosphere\""), &a, &[ATMOSPHERE_KEYS], None)?;
+    }
+    if let Some(Some(arr)) = h.get("bc_segments_data").map(RArray::from_value) {
+        for i in 0..arr.len() {
+            if let Ok(seg) = arr.entry::<RHash>(i as isize) {
+                let scope = format!("\"bc_segments_data\" entry {i}");
+                warn_unread(ruby, func, Some(&scope), &seg, &[BC_SEGMENT_KEYS], None)?;
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Read `drag_model` with the engine's own parser: G1, G2, G5, G6, G7, G8, GI, GS or RA4, in
@@ -94,8 +280,12 @@ fn build_wind(h: &RHash) -> Result<WindConditions, Error> {
 /// as an empty one: nothing is a reading, at sea level, 59 °F and 29.92 inHg (1013.21 hPa),
 /// 50 % humidity. (Before 0.52.0 no hash flew 1013.25 hPa, which the CLI's imperial default
 /// is not.)
+///
+/// `default_pressure_hpa` is the pressure a left-out `pressure_inhg` takes: 29.92 inHg for
+/// `solve` and `calculate_zero_angle`, the CLI `monte-carlo`'s 1013.25 hPa for `monte_carlo`.
 fn build_atmosphere(
     h: &RHash,
+    default_pressure_hpa: f64,
 ) -> Result<(AtmosphericConditions, StationAtmospherePresence), Error> {
     let a = h.lookup::<_, Option<RHash>>("atmosphere")?;
     let read = |key: &str| -> Result<Option<f64>, Error> {
@@ -108,11 +298,10 @@ fn build_atmosphere(
     let pressure_inhg = read("pressure_inhg")?;
     let presence = StationAtmospherePresence::new(temp_f.is_some(), pressure_inhg.is_some());
     let temp_f = temp_f.unwrap_or(DEFAULT_TEMPERATURE_F);
-    let pressure_inhg = pressure_inhg.unwrap_or(DEFAULT_PRESSURE_INHG);
     Ok((
         AtmosphericConditions {
             temperature: (temp_f - 32.0) * 5.0 / 9.0,
-            pressure: pressure_inhg * INHG_TO_HPA,
+            pressure: pressure_inhg.map_or(default_pressure_hpa, |p| p * INHG_TO_HPA),
             humidity: read("humidity_percent")?.unwrap_or(50.0),
             altitude: read("altitude_feet")?.unwrap_or(0.0) * FPS_TO_MPS,
         },
@@ -216,26 +405,58 @@ fn extract_powder_curve(h: &RHash) -> Result<Option<Vec<(f64, f64)>>, Error> {
 /// shear without getting one.
 const DEFAULT_WIND_SHEAR_MODEL: &str = "power_law";
 
-/// Resolve `wind_shear_model`. A model the hash names, `"none"` included, is kept exactly as
-/// given. When the key is absent (or nil) the default follows the flag: `"power_law"` when
+/// Resolve `wind_shear_model`. A model the hash names, `"none"` included, is flown as named.
+/// When the key is absent (or nil) the default follows the flag: `"power_law"` when
 /// `enable_wind_shear` is set, `"none"` when it is not.
 ///
 /// The omitted model used to default to `"none"` whatever the flag said. `TrajectorySolver`,
 /// which every hash entry point here reaches, read that as the power law until engine
 /// 0.49.0; from 0.49.0 it reads `"none"` as no shear, so without this default a hash that
 /// only set the flag would silently lose the shear it has always had.
+///
+/// A model must be a name or alias the CLI's `--wind-shear-model` takes, in any letter case,
+/// and flies as the model it names (`"Ekman"` and `"ekman-spiral"` as `"ekman_spiral"`);
+/// anything else raises ArgumentError worded like the CLI's refusal. Before 0.52.0 the string
+/// went to the solver as given, which knew only the lower-case snake names and the bare
+/// aliases and flew anything else, a kebab-case alias or another letter case included, as the
+/// power law.
 fn resolve_wind_shear_model(h: &RHash, enable_wind_shear: bool) -> Result<String, Error> {
-    Ok(match h.lookup::<_, Option<String>>("wind_shear_model")? {
-        Some(model) => model,
-        None if enable_wind_shear => DEFAULT_WIND_SHEAR_MODEL.to_string(),
-        None => "none".to_string(),
-    })
+    match h.lookup::<_, Option<String>>("wind_shear_model")? {
+        Some(model) => match WIND_SHEAR_MODELS
+            .iter()
+            .find(|(name, _)| name.eq_ignore_ascii_case(&model))
+        {
+            Some((_, flies)) => Ok((*flies).to_string()),
+            None => Err(Error::new(
+                Ruby::get_with(*h).exception_arg_error(),
+                format!(
+                    "invalid value '{model}' for 'wind_shear_model' \
+                     [possible values: none, logarithmic, power_law, ekman_spiral, custom_layers]"
+                ),
+            )),
+        },
+        None if enable_wind_shear => Ok(DEFAULT_WIND_SHEAR_MODEL.to_string()),
+        None => Ok("none".to_string()),
+    }
 }
 
 /// Build a fully-populated BallisticInputs from an imperial Ruby hash (imperial -> SI).
 /// Shared by solve, calculate_zero_angle, and monte_carlo.
+///
+/// `bc` and `drag_model` are both required: a `bc` without its `drag_model` raises
+/// ArgumentError (0.51.1 read it as G7).
 fn build_inputs(ruby: &magnus::Ruby, h: &RHash) -> Result<BallisticInputs, Error> {
-    let drag_model = drag_from_str(ruby, &opt_str(h, "drag_model", DEFAULT_DRAG_MODEL)?)?;
+    let bc: f64 = h.fetch("bc")?;
+    let drag_model = match h.get("drag_model") {
+        Some(v) if !v.is_nil() => drag_from_str(ruby, &String::try_convert(v)?)?,
+        _ => {
+            let shown = h.get("bc").map_or_else(|| bc.to_string(), |v| v.inspect());
+            return Err(Error::new(
+                ruby.exception_arg_error(),
+                bc_without_drag_model("bc", &shown),
+            ));
+        }
+    };
     let bullet_diameter_inches: f64 = h.fetch("bullet_diameter_inches")?;
     let bullet_weight_grains: f64 = h.fetch("bullet_weight_grains")?;
     let muzzle_velocity_fps: f64 = h.fetch("muzzle_velocity_fps")?;
@@ -256,7 +477,7 @@ fn build_inputs(ruby: &magnus::Ruby, h: &RHash) -> Result<BallisticInputs, Error
 
     let mut inputs = BallisticInputs {
         bc_type: drag_model,
-        bc_value: h.fetch("bc")?,
+        bc_value: bc,
         bullet_diameter: bullet_diameter_inches * INCHES_TO_METERS,
         bullet_mass: bullet_weight_grains * GRAINS_TO_KG,
         bullet_length: h.fetch::<_, f64>("bullet_length_inches")? * INCHES_TO_METERS,
@@ -335,10 +556,54 @@ fn build_inputs(ruby: &magnus::Ruby, h: &RHash) -> Result<BallisticInputs, Error
     Ok(inputs)
 }
 
+/// The zero `auto_zero` flies: the rifle's zero on a level range, as the CLI's and the
+/// browser terminal's `--auto-zero` solve it (MBA-1384). The shot's slope, cant and Coriolis
+/// belong to the shot, not to the zero: the zero is solved with them off, then the shot flies
+/// with them at that angle. (The engine's zero search already levels slope and cant; before
+/// 0.52.0 Coriolis stayed on in the zero.) Returns the elevation angle and the azimuth bias a
+/// horizontal zero offset adds.
+fn level_range_zero(
+    ruby: &Ruby,
+    inputs: &BallisticInputs,
+    wind: &WindConditions,
+    atmosphere: &AtmosphericConditions,
+    presence: StationAtmospherePresence,
+) -> Result<(f64, f64), Error> {
+    let zero_distance_m = inputs.target_distance;
+    let mut level = inputs.clone();
+    level.shooting_angle = 0.0;
+    level.cant_angle = 0.0;
+    level.enable_coriolis = false;
+    level.latitude = None;
+    level.shot_azimuth = 0.0;
+    // Zero on the line of sight, the same call `calculate_zero_angle` makes.
+    let angle = calculate_zero_angle_with_station_presence(
+        level,
+        zero_distance_m,
+        inputs.muzzle_height + inputs.sight_height,
+        wind.clone(),
+        atmosphere.clone(),
+        presence,
+    )
+    .map_err(|e| {
+        Error::new(
+            ruby.exception_runtime_error(),
+            format!(
+                "Unable to find zero angle for zero distance {}: {e}",
+                zero_distance_m / YARDS_TO_METERS
+            ),
+        )
+    })?;
+    // A zero copied onto separate flight inputs carries the horizontal zero offsets in
+    // azimuth (the elevation angle cannot); both are 0 unless set.
+    Ok((angle, inputs.windage_zero_bias_rad(zero_distance_m)))
+}
+
 /// Calculate a trajectory from an imperial Ruby hash. Returns a Ruby hash.
 ///
-/// A key left out flies the CLI's `trajectory` default (README "API Reference" lists each):
-/// G1, the Miller twist, 1000 yd of range, 59 °F / 29.92 inHg / 50 % air at sea level,
+/// `bc` comes with its `drag_model` (required: a BC is never flown without the model it was
+/// published for). A key left out flies the CLI's `trajectory` default (README "API Reference"
+/// lists each): the Miller twist, 1000 yd of range, 59 °F / 29.92 inHg / 50 % air at sea level,
 /// adaptive RK45. Two differ from the CLI and are kept: the bore sits at 0 with the ground
 /// 100 m below it, so the flight never stops at the ground (the CLI's bore is 60 in up and the
 /// flight stops at the ground unless `--ignore-ground-impact`), and the muzzle angle is flown
@@ -348,42 +613,28 @@ fn build_inputs(ruby: &magnus::Ruby, h: &RHash) -> Result<BallisticInputs, Error
 /// `zero_distance_yards` is not used to aim. With `"auto_zero" => true` and a muzzle angle of 0,
 /// the angle that zeroes on the LINE OF SIGHT at `zero_distance_yards` is solved first (same
 /// wind and atmosphere as the flight, as the CLI's `trajectory --auto-zero` does) and flown. A
-/// non-zero `muzzle_angle_degrees` wins: it is flown as given and nothing is solved.
+/// non-zero `muzzle_angle_degrees` wins: it is flown as given and nothing is solved. The zero
+/// is the rifle's zero on a level range (see `level_range_zero`): slope, cant and Coriolis are
+/// off while it is solved, as in the CLI.
+///
+/// A key `solve` does not read is named in a warning (Kernel#warn), with the nearest key it
+/// reads when one is within two edits.
 ///
 /// Each point's `y` is the height on a scale where the muzzle sits at `muzzle_height` (0 by
 /// default); `drop_inches` is the distance BELOW the line of sight (negative = above), the sign
 /// of the engine's sampled drop.
 /// The line of sight is horizontal at `muzzle_height + sight_height`.
 fn solve_trajectory(ruby: &magnus::Ruby, h: RHash) -> Result<RHash, Error> {
+    warn_unread(ruby, "solve", None, &h, &[SHOT_KEYS, SOLVE_KEYS], None)?;
+    warn_unread_shot_parts(ruby, "solve", &h)?;
     let mut inputs = build_inputs(ruby, &h)?;
     let wind = build_wind(&h)?;
-    let (atmosphere, presence) = build_atmosphere(&h)?;
+    let (atmosphere, presence) = build_atmosphere(&h, DEFAULT_PRESSURE_INHG * INHG_TO_HPA)?;
     fly_in_air(&mut inputs, &atmosphere);
     let line_of_sight_m = inputs.muzzle_height + inputs.sight_height;
 
     if opt_bool(&h, "auto_zero", false)? && inputs.muzzle_angle == 0.0 {
-        let zero_distance_m = inputs.target_distance;
-        // Zero on the line of sight, the same call `calculate_zero_angle` makes.
-        let angle = calculate_zero_angle_with_station_presence(
-            inputs.clone(),
-            zero_distance_m,
-            line_of_sight_m,
-            wind.clone(),
-            atmosphere.clone(),
-            presence,
-        )
-        .map_err(|e| {
-            Error::new(
-                ruby.exception_runtime_error(),
-                format!(
-                    "Unable to find zero angle for zero distance {}: {e}",
-                    zero_distance_m / YARDS_TO_METERS
-                ),
-            )
-        })?;
-        // A zero copied onto separate flight inputs carries the horizontal zero offsets in
-        // azimuth (the elevation angle cannot); both are 0 unless set.
-        let bias = inputs.windage_zero_bias_rad(zero_distance_m);
+        let (angle, bias) = level_range_zero(ruby, &inputs, &wind, &atmosphere, presence)?;
         inputs.muzzle_angle = angle;
         inputs.azimuth_angle += bias;
     }
@@ -491,7 +742,16 @@ fn solve_trajectory(ruby: &magnus::Ruby, h: RHash) -> Result<RHash, Error> {
 /// `target_height_inches` is an OFFSET from the line of sight, positive up. 0 (the default)
 /// zeroes on the line of sight, as the CLI's `ballistics zero` does; the bore line is one
 /// sight height below it.
+///
+/// It zeroes the shot as given, in its `wind` and `atmosphere`. Unlike `auto_zero` it keeps
+/// the shot's Coriolis on (slope and cant are levelled by the engine's zero search either
+/// way); the CLI's `zero` takes no slope, cant, Coriolis or wind to compare with. It reads no
+/// `muzzle_angle_degrees` (it solves the angle), no `wind_segments` (the zero is solved in the
+/// constant `wind`, as `auto_zero`'s is) and no `max_range_yards`, `time_step_seconds` or
+/// sampling keys; a key it does not read is named in a warning.
 fn calculate_zero_angle(ruby: &magnus::Ruby, h: RHash) -> Result<RHash, Error> {
+    warn_unread(ruby, "calculate_zero_angle", None, &h, &[SHOT_KEYS, ZERO_KEYS], None)?;
+    warn_unread_shot_parts(ruby, "calculate_zero_angle", &h)?;
     let mut inputs = build_inputs(ruby, &h)?;
     let target_yd: f64 = h.fetch("target_distance_yards")?;
     let target_offset_in: f64 = h.lookup2("target_height_inches", 0.0)?;
@@ -500,7 +760,7 @@ fn calculate_zero_angle(ruby: &magnus::Ruby, h: RHash) -> Result<RHash, Error> {
     let target_height_m =
         inputs.muzzle_height + inputs.sight_height + target_offset_in * INCHES_TO_METERS;
     let wind = build_wind(&h)?;
-    let (atmosphere, presence) = build_atmosphere(&h)?;
+    let (atmosphere, presence) = build_atmosphere(&h, DEFAULT_PRESSURE_INHG * INHG_TO_HPA)?;
     fly_in_air(&mut inputs, &atmosphere);
 
     let rad = calculate_zero_angle_with_station_presence(
@@ -529,15 +789,77 @@ fn calculate_zero_angle(ruby: &magnus::Ruby, h: RHash) -> Result<RHash, Error> {
 /// bullet, plus std-dev params, and returns per-shot ranges/velocities/positions + hit prob.
 ///
 /// The geometry and air left out are the CLI's `monte-carlo`: the bore 1.5 m above the ground,
-/// the ground at 0, 59 °F / 1013.25 hPa / 50 % at sea level (an `atmosphere` hash is not read).
+/// the ground at 0, 59 °F / 1013.25 hPa / 50 % at sea level. An `atmosphere` hash flies as it
+/// does in `solve` (a left-out pressure is 1013.25 hPa here); the shot's `wind` hash is the base
+/// wind, as `base_wind_speed_mph` / `base_wind_direction_degrees` are (not both); `auto_zero`
+/// flies the level-range zero `solve` flies. Before 0.52.0 all three were ignored.
+/// `max_range_yards`, `time_step_seconds` and `wind_segments`, which the engine's Monte Carlo
+/// cannot take, raise ArgumentError. Any other key it does not read is named in a warning.
+///
 /// The spreads left out are this binding's own, not the CLI's: num_simulations 1000 (the
 /// CLI's too), velocity 0 fps (CLI 1.0), angle 0.001 rad (CLI 0.1 deg = 0.001745 rad),
 /// azimuth 0.001 rad (CLI half the angle SD), BC 0.01 (the CLI's too), wind speed 0 mph
 /// (CLI 1.0). hit_radius_inches 11.81 (0.3 m) is the CLI's `--target-radius` default.
 fn monte_carlo(ruby: &magnus::Ruby, h: RHash) -> Result<RHash, Error> {
-    let base = match h.lookup::<_, Option<RHash>>("base_inputs")? {
-        Some(b) => b,
-        None => h,
+    let nested = h.lookup::<_, Option<RHash>>("base_inputs")?;
+    let base = nested.unwrap_or(h);
+    // A key the engine's Monte Carlo cannot fly raises before the unread-key warnings, which
+    // would otherwise also call it ignored.
+    for (key, why) in MONTE_CARLO_REFUSED {
+        if given(&base, key) || given(&h, key) {
+            return Err(Error::new(
+                ruby.exception_arg_error(),
+                format!("monte_carlo cannot take '{key}': {why}"),
+            ));
+        }
+    }
+    if nested.is_some() {
+        warn_unread(
+            ruby,
+            "monte_carlo",
+            None,
+            &h,
+            &[MONTE_CARLO_KEYS],
+            Some((
+                &[SHOT_KEYS, MONTE_CARLO_SHOT_KEYS],
+                "with \"base_inputs\" given, the shot's keys go inside it",
+            )),
+        )?;
+        warn_unread(
+            ruby,
+            "monte_carlo",
+            Some("\"base_inputs\""),
+            &base,
+            &[SHOT_KEYS, MONTE_CARLO_SHOT_KEYS],
+            Some((&[MONTE_CARLO_KEYS], "it belongs at the top level, beside \"base_inputs\"")),
+        )?;
+    } else {
+        warn_unread(
+            ruby,
+            "monte_carlo",
+            None,
+            &h,
+            &[SHOT_KEYS, MONTE_CARLO_SHOT_KEYS, MONTE_CARLO_KEYS],
+            None,
+        )?;
+    }
+    warn_unread_shot_parts(ruby, "monte_carlo", &base)?;
+    let wind = if given(&base, "wind") {
+        for key in ["base_wind_speed_mph", "base_wind_direction_degrees"] {
+            if given(&h, key) {
+                return Err(Error::new(
+                    ruby.exception_arg_error(),
+                    format!("monte_carlo takes the base wind as \"wind\" or as '{key}', not both"),
+                ));
+            }
+        }
+        build_wind(&base)?
+    } else {
+        WindConditions {
+            speed: opt_f64(&h, "base_wind_speed_mph", 0.0)? * MPH_TO_MPS,
+            direction: opt_f64(&h, "base_wind_direction_degrees", 0.0)? * DEGREES_TO_RADIANS,
+            ..Default::default()
+        }
     };
     let mut inputs = build_inputs(ruby, &base)?;
     // The CLI's `monte-carlo` geometry for what the hash leaves out: the bore 1.5 m above the
@@ -549,6 +871,15 @@ fn monte_carlo(ruby: &magnus::Ruby, h: RHash) -> Result<RHash, Error> {
     if base.lookup::<_, Option<f64>>("ground_threshold_yards")?.is_none() {
         inputs.ground_threshold = MONTE_CARLO_GROUND_M;
     }
+    // The engine's Monte Carlo builds every trial's air from the inputs; the presence keeps a
+    // reading at altitude a reading, as in `solve`.
+    let (atmosphere, presence) = build_atmosphere(&base, MONTE_CARLO_PRESSURE_HPA)?;
+    fly_in_air(&mut inputs, &atmosphere);
+    if opt_bool(&base, "auto_zero", false)? && inputs.muzzle_angle == 0.0 {
+        let (angle, bias) = level_range_zero(ruby, &inputs, &wind, &atmosphere, presence)?;
+        inputs.muzzle_angle = angle;
+        inputs.azimuth_angle += bias;
+    }
 
     let params = MonteCarloParams {
         num_simulations: opt_usize(&h, "num_simulations", 1000)?,
@@ -559,12 +890,13 @@ fn monte_carlo(ruby: &magnus::Ruby, h: RHash) -> Result<RHash, Error> {
         target_distance: h
             .lookup::<_, Option<f64>>("target_distance_yards")?
             .map(|y| y * YARDS_TO_METERS),
-        base_wind_speed: opt_f64(&h, "base_wind_speed_mph", 0.0)? * MPH_TO_MPS,
-        base_wind_direction: opt_f64(&h, "base_wind_direction_degrees", 0.0)? * DEGREES_TO_RADIANS,
+        base_wind_speed: wind.speed,
+        base_wind_direction: wind.direction,
         azimuth_std_dev: opt_f64(&h, "azimuth_std_dev_radians", 0.001)?,
     };
 
-    let res = run_monte_carlo(inputs, params)
+    // With no atmosphere hash (no reading) this is the engine's plain `run_monte_carlo`.
+    let res = run_monte_carlo_with_station_presence(inputs, wind, params, 0.0, None, presence)
         .map_err(|e| Error::new(ruby.exception_runtime_error(), e.to_string()))?;
 
     let out = ruby.hash_new();
@@ -607,8 +939,8 @@ fn monte_carlo(ruby: &magnus::Ruby, h: RHash) -> Result<RHash, Error> {
 /// only route to `corrections.bc5d_table_path` and `atmosphere.pressure_reference`,
 /// neither of which the hash-based `solve` above reaches; it also reaches
 /// `effects.wind_shear_model` as a validated enum (the hash surface has its own
-/// `enable_wind_shear` / `wind_shear_model` pair, which accepts any string and maps
-/// an unrecognized one to the power law rather than reporting it).
+/// `enable_wind_shear` / `wind_shear_model` pair, which since 0.52.0 takes the CLI's names
+/// and aliases, in any letter case, and refuses anything else).
 ///
 /// Failures are IN BAND: the bridge is `catch_unwind`-guarded, never panics, and
 /// reports every error as `{"ok":false,"error":{...}}` inside the returned JSON.
@@ -618,8 +950,58 @@ fn monte_carlo(ruby: &magnus::Ruby, h: RHash) -> Result<RHash, Error> {
 ///     env = { api_version: 1, command: "meta.version", request: {} }
 ///     JSON.parse(BallisticsEngine.bridge_call(JSON.generate(env)))
 ///     # => {"ok"=>true, "api_version"=>1, "engine_version"=>"0.36.3", ...}
+///
+/// One request is refused here, before the engine sees it: a `card.*` request with a
+/// `ballistic_coefficient` and no `drag_model`, which the engine's card service flies as G7 so
+/// stored card requests reprint. A BC is never flown without the drag model the caller named, so
+/// it comes back as an in-band `invalid_request` error, the bridge's own shape.
 fn bridge_call(request_json: String) -> String {
-    ballistics_engine::bridge::bridge_call(&request_json)
+    card_bc_refusal(&request_json)
+        .unwrap_or_else(|| ballistics_engine::bridge::bridge_call(&request_json))
+}
+
+/// The card commands, whose request reads an omitted `drag_model` as G7.
+const CARD_COMMANDS: &[&str] = &["card.come_ups", "card.range_table", "card.wind", "card.pdf"];
+
+/// The in-band refusal of a card request that gives a BC without its drag model, or None to let
+/// the engine answer (any other command, an envelope it will refuse itself, a request with a
+/// drag model, or one with no BC, which the engine refuses for the missing field).
+fn card_bc_refusal(request_json: &str) -> Option<String> {
+    use serde_json::{json, Value as Json};
+    let envelope: Json = serde_json::from_str(request_json).ok()?;
+    if envelope.get("api_version")?.as_u64()? != 1 {
+        return None;
+    }
+    if !CARD_COMMANDS.contains(&envelope.get("command")?.as_str()?) {
+        return None;
+    }
+    let request = envelope.get("request")?.as_object()?;
+    if request.get("drag_model").is_some_and(|v| !v.is_null()) {
+        return None;
+    }
+    let bc = request.get("ballistic_coefficient").filter(|v| !v.is_null())?;
+    // A card command this build does not compile (card.pdf needs the engine's `pdf` feature)
+    // gets the engine's own unknown-command answer.
+    let caps: Json = serde_json::from_str(&ballistics_engine::bridge::bridge_call(
+        r#"{"api_version":1,"command":"meta.capabilities","request":{}}"#,
+    ))
+    .ok()?;
+    let command = envelope.get("command")?;
+    if !caps.pointer("/result/commands")?.as_array()?.contains(command) {
+        return None;
+    }
+    Some(
+        json!({
+            "ok": false,
+            "api_version": 1,
+            "engine_version": caps.get("engine_version")?,
+            "error": {
+                "code": "invalid_request",
+                "message": bc_without_drag_model("ballistic_coefficient", &bc.to_string()),
+            },
+        })
+        .to_string(),
+    )
 }
 
 #[magnus::init]

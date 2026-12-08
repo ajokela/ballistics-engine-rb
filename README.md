@@ -4,17 +4,15 @@ High-performance ballistics calculations library for Ruby, powered by Rust.
 
 ## Updating from 0.51.1
 
-0.52.0 gives a key you leave out the value the CLI uses when you leave out the same flag,
-wherever the two gave different answers for the same load. The numbers below are from runs of
-0.51.1 and 0.52.0 on the Quick Start load (168 gr .308, G7 BC 0.223, 2650 fps, 1.5 in sight
-height, `auto_zero` at 100 yd, 10 mph from 90°, 72 °F / 29.31 inHg / 50 % / 600 ft), with
-one key changed as stated.
+0.52.0 changes three things. A key you leave out takes the value the CLI uses when you leave
+out the same flag, wherever the two gave different answers for the same load. A BC is never
+flown without the drag model you name: `drag_model` is now required with `bc`. And an input the
+gem cannot read is refused, or named in a warning, where 0.51.1 answered it wrongly without a
+word. The numbers below are from runs of 0.51.1 and 0.52.0 on the Quick Start load (168 gr
+.308, G7 BC 0.223, 2650 fps, 1.5 in sight height, `auto_zero` at 100 yd, 10 mph from 90°,
+72 °F / 29.31 inHg / 50 % / 600 ft), with one key changed as stated.
 
 **What moves.**
-- **`drag_model` left out is `"G1"`** (it was `"G7"`), as the CLI. The Quick Start load
-  without its `drag_model` line now reads BC 0.223 as a G1 BC: at 600 yd the drop is
-  167.37 in (was 102.03) and the velocity 1037.5 fps (was 1610.5). A BC published for G7
-  needs `"drag_model" => "G7"`.
 - **`max_range_yards` left out is 1000 yd** (it was 1000 m, 1093.6 yd), as the CLI. The Quick
   Start prints `Max range: 1000.0 yd` (was 1093.6), a time of flight of 1.790 s (was 2.056) and
   an impact velocity of 1082.3 fps (was 1035.3). The points up to 1000 yd do not move (drop at
@@ -39,45 +37,137 @@ one key changed as stated.
   | `powder_temp_curve` `[[32, 2600], [100, 2700]]` | 2639.706 fps (read at 59 °F) | 2658.824 fps (read at 72 °F) |
 
   Note the unit of `powder_temp_sensitivity`: m/s per °C, not fps per °F.
-  `monte_carlo` flies 59 °F air and reads no `atmosphere` hash, so there
-  `use_powder_sensitivity` alone now takes 11 fps off: a level Quick Start trial with every
-  spread at 0 ends at 430.27 yd at 1839.6 fps, the same as a stated 2639 fps (in 0.51.1 it
+  `monte_carlo` with no `atmosphere` hash flies 59 °F air, so there `use_powder_sensitivity`
+  alone now takes 11 fps off: a level Quick Start trial with every spread at 0 and no
+  `atmosphere` ends at 430.27 yd at 1839.6 fps, the same as a stated 2639 fps (in 0.51.1 it
   was the same as 2650 fps).
 - **`auto_zero` and `calculate_zero_angle` move with it**: they solve the zero at the velocity
   the powder model gives in the shot's air, as the CLI's `trajectory --auto-zero` does. The
   Quick Start load with `use_powder_sensitivity` and `powder_temp_f` 32 (a velocity measured at
   32 °F) leaves the muzzle at 2690.0 fps in its 72 °F air (was 2650.0) and zeroes at 600 yd at
   19.5254 MOA (was 20.1627).
+- **`auto_zero` solves its zero on a level range with Coriolis off**, then flies the whole
+  shot at that angle, as the CLI's `trajectory --auto-zero` and the browser terminal do. 0.51.1
+  solved it with Coriolis on, so a Coriolis shot came out zeroed against part of its own
+  Coriolis deflection. The Quick Start load with `enable_coriolis`, `latitude_degrees` 45 and
+  `shot_direction_degrees` 90 now drops 15.063 in at 300 yd, 101.141 in at 600 yd and
+  425.057 in at 1000 yd (was 15.129, 101.273 and 425.277). An inclined shot does not move,
+  because the engine's zero already ignored the slope: 20° uphill drops 13.717, 94.730 and
+  401.195 in, in both. `calculate_zero_angle` is unchanged: with `enable_coriolis` on it still
+  zeroes with Coriolis, since the CLI's `zero` takes no Coriolis, slope or cant flags and so
+  has no answer to match.
 - **`monte_carlo` flies the CLI's `monte-carlo` geometry** when the hash leaves it out: the bore
   1.5 m above the ground and the ground at 0, so a trial ends where it lands. It flew a bore at
-  0 with the ground 100 m below it. With every spread at 0, a level shot of the Quick Start load
-  now ends at 431.94 yd at 1845.8 fps (it ran to 1997.15 yd, at 741.7 fps), and
-  `ranges_yards` and `impact_velocities_fps` move with it. A target past the point where the
-  shots land is now missed by every trial, as in the CLI: the 0.51.1 Monte Carlo example below
-  (a level bore and a 1000 yd target) now reports 0 %, so the example now flies the zero angle.
+  0 with the ground 100 m below it. A target past the point where the shots land is now missed
+  by every trial, as in the CLI: the 0.51.1 Monte Carlo example below (a level bore and a
+  1000 yd target) now reports 0 %, so the example now flies the zero angle.
+- **`monte_carlo` reads the shot's `atmosphere` hash, its `wind` hash and `auto_zero`**, as
+  `solve` does. 0.51.1 accepted all three and flew 59 °F / 1013.25 hPa / 50 % air at sea
+  level, no wind and the stated muzzle angle. A pressure left out of the `atmosphere` hash is
+  1013.25 hPa here, the CLI's `monte-carlo` air (`solve` takes 29.92 inHg). With every spread
+  at 0, a Quick Start trial now ends at:
+
+  | Quick Start keys given | 0.51.1 | 0.52.0 |
+  |---|---|---|
+  | none of the three (a level bore) | 1997.15 yd at 741.7 fps | 431.94 yd at 1845.8 fps |
+  | its `atmosphere` | 1997.15 yd at 741.7 fps | 434.06 yd at 1872.0 fps |
+  | its `atmosphere` and a 10 mph headwind (from 0°) | 1997.15 yd at 741.7 fps | 433.44 yd at 1865.8 fps |
+  | all three: `auto_zero`, 10 mph from 90°, its `atmosphere` | 1997.15 yd at 741.7 fps | 494.07 yd at 1775.5 fps |
+
+  The first row is the geometry alone. `ranges_yards` and `impact_velocities_fps` move with it.
+- **A `nil` true/false key is the key's default.** 0.51.1 read `nil` as false, so
+  `"use_rk4" => nil` flew Euler: the Quick Start load dropped 428.541 in at 1000 yd. It now
+  flies the default adaptive RK45 and drops 427.879 in, the same as leaving the key out. The
+  same holds for `use_adaptive_rk45` and `is_right_twist`, whose default is true; for every
+  other true/false key `nil` was already its default, false.
+- **`wind_shear_model` flies the model it names, in any letter case.** It takes the CLI's
+  `--wind-shear-model` names and aliases: `none`; `logarithmic`; `power_law`, `power-law`,
+  `powerlaw` and `exponential`; `ekman_spiral`, `ekman-spiral` and `ekman`; `custom_layers`,
+  `custom-layers` and `custom`. 0.51.1 passed the string to the solver as given, which read
+  only the lower-case snake-case names and the bare aliases (`powerlaw`, `exponential`,
+  `ekman`, `custom`) and flew every other string as the power law. So a kebab-case alias or
+  any capital letter now flies a different model: the Quick Start bullet lofted 5° with a
+  10 mph wind from 90° (bore 60 in up, no `atmosphere` hash, shear on) drifted -1026.749 in
+  where it landed with `"Logarithmic"`, `"ekman-spiral"`, `"custom-layers"` or `"None"`
+  (the power law); it now drifts -1039.240 in with `"Logarithmic"` (as `"logarithmic"`) and
+  -826.842 in with the other three (as `"ekman_spiral"`, `"custom_layers"` and `"none"`, which
+  this solver flies alike). The lower-case snake-case names and the bare aliases fly as
+  before. Shear acts only once the bullet climbs well above the bore, so a flat shot moves
+  under none of them: the Quick Start shot drifts -115.784 in at 1000 yd with every model,
+  shear on or off.
 - No `drag_model` string moves: the strings 0.51.1 read (`G1`, `G7`, `G8`, any letter case) are
   read the same way.
 
 **What is new.**
 - `drag_model` takes every model the CLI's `--drag-model` does: `G2`, `G5`, `G6`, `GI`, `GS`
   and `RA4` too, in any letter case. They raised `ArgumentError`.
+- **A key a function does not read is named.** Each function warns (`Kernel#warn`, on
+  `$stderr`) once for every key in its hash that it does not read, with the nearest key it does
+  read within two edits, and then runs as before; nothing raises for an unknown key. Keys inside
+  `wind`, `atmosphere` and `bc_segments_data` entries are checked too, a Symbol key is named as
+  one, and `monte_carlo` says when a shot key sits beside `base_inputs` instead of inside it:
+
+  ```
+  BallisticsEngine.solve ignores key "twist_rate_inchs" (did you mean "twist_rate_inches"?)
+  BallisticsEngine.solve ignores key :drag_model (keys are strings: did you mean "drag_model"?)
+  BallisticsEngine.solve ignores key "temprature_f" in "atmosphere" (did you mean "temperature_f"?)
+  BallisticsEngine.calculate_zero_angle ignores key "max_range_yards"
+  BallisticsEngine.monte_carlo ignores key "muzzle_velocity_fps" (with "base_inputs" given, the shot's keys go inside it)
+  ```
+
+  Code that passes one hash to every function now sees the keys a function has no use for:
+  `calculate_zero_angle` reads no `max_range_yards`, `auto_zero` or `muzzle_angle_degrees`.
 - The API reference below now states every default and which ones match the CLI.
 
 **Newly erroring calls.**
+- **A `bc` without its `drag_model` raises `ArgumentError`** in every function that takes
+  `bc`: `solve`, `calculate_zero_angle` and `monte_carlo` (at the top level or inside
+  `base_inputs`). A `drag_model` of `nil` counts as left out. The message:
+
+  ```
+  bc 0.223 was given without drag_model; a BC means nothing without the drag model it was published for, so pass drag_model (g1, g2, g5, g6, g7, g8, gi, gs or ra4).
+  ```
+
+  0.51.1 read such a BC as a G7 BC. Pass the model the BC was published for;
+  `"drag_model" => "G7"` gives back exactly what 0.51.1 flew. The `bc_segments` and
+  `bc_segments_data` BCs fly under that same `drag_model`. No drag model is assumed anywhere in
+  the gem. The CLI is unchanged: its `-b` without `--drag-model` is a G1 BC, so to match a CLI
+  run that left the flag out, pass `"drag_model" => "G1"`.
+- **`bridge_call` refuses a card request that gives a BC without its model.** A
+  `card.come_ups`, `card.range_table` or `card.wind` request with a `ballistic_coefficient` and
+  no `drag_model` (or `null`) answers in band, as the bridge does every failure:
+  `{"api_version":1,"engine_version":"0.51.0","error":{"code":"invalid_request","message":"ballistic_coefficient 0.475 was given without drag_model; a BC means nothing without the drag model it was published for, so pass drag_model (g1, g2, g5, g6, g7, g8, gi, gs or ra4)."},"ok":false}`.
+  The engine's card service reads a missing `drag_model` as G7 so that stored cards reprint;
+  the gem refuses before it gets there. `bridge_call` still never raises. The bridge's other
+  commands that take a BC (`solve`, `profile.*`, `true.*`) already required `drag_model`.
 - A `bc_segments_data` hash entry with neither `bc` nor `bc_value` raises `ArgumentError`. It
   flew a BC of 0: the trajectory stopped 0.055 yd out after 100 s.
-- With `drag_model` left out, `auto_zero` and `calculate_zero_angle` can raise
-  `RuntimeError` ("Unable to find zero angle") for a long zero that a G7 reading of the BC
-  reached and a G1 reading does not. In a sweep of 1,200 calls (`solve`, `calculate_zero_angle`
-  and `monte_carlo`; 1200 to 3200 fps, BC 0.15 to 0.5, zero 100 to 2500 yd, with and without
-  `drag_model`, sampling, spin drift, powder at -20 °F, 9000 ft), 31 calls newly raised: all had
-  `drag_model` left out and a zero at 1,500 or 2,500 yd. None with `drag_model` given did. Pass
-  the BC's drag model.
+- **A `wind_shear_model` that names no model raises `ArgumentError`**, worded as the CLI's
+  refusal: `invalid value 'power_lw' for 'wind_shear_model' [possible values: none,
+  logarithmic, power_law, ekman_spiral, custom_layers]`. Every name and alias the CLI's
+  `--wind-shear-model` takes is still taken (see "What moves" for the ones that now fly as
+  what they name); a typo such as `"power_lw"`, `"log"` or `"power law"` flew as `power_law`
+  in 0.51.1 and now raises. `calculate_zero_angle` and `monte_carlo` refuse the same strings.
+- **A true/false key takes `true`, `false` or `nil`** (`nil` is the default). Anything else
+  raises `ArgumentError`: `invalid value "false" for 'auto_zero' [possible values: true,
+  false]`. 0.51.1 read Ruby truthiness, so the string `"false"`, `0` and `"no"` were true: the
+  Quick Start load with `"auto_zero" => "false"` flew auto-zeroed (drop at 600 yd 102.032 in,
+  as with `true`).
+- **`monte_carlo` refuses the keys its engine cannot fly**: `max_range_yards`,
+  `time_step_seconds` and `wind_segments` raise `ArgumentError`, for example
+  `monte_carlo cannot take 'wind_segments': every trial flies one base wind; give it as
+  "wind"`. 0.51.1 accepted and ignored them. A base wind given both as `wind` and as
+  `base_wind_speed_mph` / `base_wind_direction_degrees` raises too.
 - A `drag_model` that is not a model still raises `ArgumentError`, now worded as the CLI's
   refusal: `invalid value 'G9' for 'drag_model' [possible values: g1, g2, g5, g6, g7, g8, gi,
   gs, ra4]` (it said `Invalid drag_model, must be G1, G7, or G8`). No string that was read is
   refused.
-- Nothing else: no other key changes meaning, and no other call in that sweep newly raised.
+- In a sweep of 1,200 calls (`solve`, `calculate_zero_angle` and `monte_carlo`; 1200 to
+  3200 fps, BC 0.15 to 0.5, zero 100 to 2500 yd, with and without `drag_model`, sampling, spin
+  drift, powder at -20 °F, 9000 ft), the 600 calls without `drag_model` all raise the
+  `ArgumentError` above (0.51.1 ran 587 of them as G7). The 600 with `"drag_model" => "G7"` do
+  exactly what they did in 0.51.1: 587 run, and the same 13 raise "Unable to find zero angle"
+  for a 2,500 yd zero the bullet cannot reach.
 
 ## Updating from 0.51.0
 
@@ -160,7 +250,7 @@ inputs = {
   "bullet_length_inches"   => 1.2,
   "sight_height_inches"    => 1.5,
   "zero_distance_yards"    => 100.0,
-  "drag_model"             => "G7"     # G1 (the default, as the CLI) | G7 | G2 G5 G6 G8 GI GS RA4
+  "drag_model"             => "G7"     # the BC's model, required with bc: G1 G2 G5 G6 G7 G8 GI GS RA4
 }
 
 # With a 10 mph crosswind
@@ -221,8 +311,9 @@ BallisticsEngine.solve(inputs.merge(
 z = BallisticsEngine.calculate_zero_angle(inputs.merge("target_distance_yards" => 1000.0))
 puts "zero: #{z['zero_angle_moa'].round(2)} MOA"
 
-# monte_carlo solves no zero: fly the angle that zeroes at the target, or a level bore
-# lands on the ground (1.5 m below it) long before 600 yd and every trial misses.
+# monte_carlo zeroes at the target only if you ask (auto_zero zeroes at zero_distance_yards):
+# fly the angle that zeroes at 600 yd, or a level bore lands on the ground (1.5 m below it)
+# long before 600 yd and every trial misses.
 z600 = BallisticsEngine.calculate_zero_angle(inputs.merge("target_distance_yards" => 600.0))
 mc = BallisticsEngine.monte_carlo(inputs.merge(
   "muzzle_angle_degrees" => z600["zero_angle_degrees"],
@@ -231,28 +322,45 @@ mc = BallisticsEngine.monte_carlo(inputs.merge(
   "bc_std_dev"           => 0.01,
   "target_distance_yards"=> 600.0
 ))
-puts "hit probability: #{(mc['hit_probability'] * 100).round(1)}%"   # 11 to 15 % (fresh randomness each call)
+puts "hit probability: #{(mc['hit_probability'] * 100).round(1)}%"   # about 14 %: 12 to 16 % in 95 calls of 100 (fresh randomness each call)
 ```
 
 ## API Reference
 
 All functions live on the `BallisticsEngine` module and take a single hash with **string
-keys** in imperial units. Unknown keys are ignored; only the seven marked required are needed.
+keys** in imperial units. A key a function does not read changes nothing and is named in a
+warning (see "Warnings" below); only the eight marked required are needed.
 A key left out takes the default listed below. "As the CLI" marks a default that is what the
 `ballistics` CLI uses when the same flag is left out (imperial units); where the two differ,
 the CLI's is given.
 
 ### `BallisticsEngine.solve(hash) => hash`
 
-**Required:** `bc`, `bullet_weight_grains`, `muzzle_velocity_fps`, `bullet_diameter_inches`,
-`bullet_length_inches`, `sight_height_inches`, `zero_distance_yards`.
+**Required:** `bc`, `drag_model`, `bullet_weight_grains`, `muzzle_velocity_fps`,
+`bullet_diameter_inches`, `bullet_length_inches`, `sight_height_inches`, `zero_distance_yards`.
+
+**`bc` and `drag_model`.** A BC means nothing without the drag model it was published for, so
+the two come together: a `bc` without a `drag_model` (or with `nil`) raises `ArgumentError`
+(`bc 0.223 was given without drag_model; a BC means nothing without the drag model it was
+published for, so pass drag_model (g1, g2, g5, g6, g7, g8, gi, gs or ra4).`). `drag_model` is
+any of G1, G2, G5, G6, G7, G8, GI, GS and RA4, in any letter case, as the CLI's
+`--drag-model`; anything else raises `ArgumentError`. The `bc_segments` and `bc_segments_data`
+BCs fly under the same model. The gem assumes no model; the CLI's `-b` without `--drag-model`
+is G1, so pass `"drag_model" => "G1"` to match such a CLI run.
 
 **`zero_distance_yards` and `auto_zero`.** By default `solve` flies `muzzle_angle_degrees`
 as given (0 = a level bore) and does not use `zero_distance_yards` to aim. With
 `"auto_zero" => true` and a `muzzle_angle_degrees` of 0, it first solves the angle that zeroes on
 the line of sight at `zero_distance_yards`, in the same wind and atmosphere as the flight, and
-flies that. A non-zero `muzzle_angle_degrees` wins: it is flown as given and nothing is solved.
-A zero that cannot be found raises `RuntimeError`.
+flies that. The zero is solved on a level range with Coriolis off, as the CLI's `trajectory
+--auto-zero` solves it: `shooting_angle_degrees`, `enable_coriolis`, `latitude_degrees` and
+`shot_direction_degrees` are set aside for the zero, and the whole shot then flies at that
+angle with them. A non-zero `muzzle_angle_degrees` wins: it is flown as given and nothing is
+solved. A zero that cannot be found raises `RuntimeError`.
+
+**True/false keys** take `true`, `false` or `nil`; `nil` is the default listed below. Anything
+else raises `ArgumentError` (`invalid value "false" for 'auto_zero' [possible values: true,
+false]`): a string `"false"` or a `0` is not read as false.
 
 **Points.** `points` entries carry `time`, `x`, `y`, `z` (yards; `y` starts at the
 muzzle height, 0 by default), `velocity_fps`, `energy_ftlbs` and `drop_inches` (inches below the line of sight at
@@ -262,7 +370,6 @@ muzzle height, 0 by default), `velocity_fps`, `energy_ftlbs` and `drop_inches` (
 
 | Key | Default |
 |---|---|
-| `drag_model` | `"G1"`, as the CLI. Any of G1, G2, G5, G6, G7, G8, GI, GS and RA4, in any letter case, as the CLI's `--drag-model`; anything else raises `ArgumentError`. |
 | `muzzle_angle_degrees` | 0, a level bore, flown as given, as the CLI's `trajectory` without `--auto-zero` |
 | `auto_zero` | false (see above) |
 | `shooting_angle_degrees`, `azimuth_angle_degrees` | 0, as the CLI |
@@ -279,7 +386,7 @@ muzzle height, 0 by default), `velocity_fps`, `energy_ftlbs` and `drop_inches` (
 | `atmosphere` | none, the same as `{}`: 59 °F, 29.92 inHg (absolute station pressure), 50 % humidity, 0 ft, as the CLI. See "Atmosphere readings" below. |
 | `enable_coriolis` | false; needs `latitude_degrees` (none) and takes `shot_direction_degrees` (0 = north), as the CLI |
 | `enable_advanced_effects`, `enable_magnus`, `enable_aerodynamic_jump`, `use_enhanced_spin_drift`, `use_form_factor`, `use_cluster_bc`, `enable_pitch_damping`, `enable_precession_nutation`, `enable_wind_shear` | false, as the CLI |
-| `wind_shear_model` | `"power_law"` when `enable_wind_shear` is true, `"none"` when it is false, as the CLI. A model you pass, `"none"` included, is used as given. |
+| `wind_shear_model` | `"power_law"` when `enable_wind_shear` is true, `"none"` when it is false, as the CLI. A model you pass, `"none"` included, is used as given. It takes the CLI's names and aliases, in any letter case: `none`, `logarithmic`, `power_law` (`power-law`, `powerlaw`, `exponential`), `ekman_spiral` (`ekman-spiral`, `ekman`), `custom_layers` (`custom-layers`, `custom`); anything else raises `ArgumentError`. |
 | `use_powder_sensitivity` | false, as the CLI |
 | `powder_temp_sensitivity` | 0.54864, in **m/s per °C** (not fps per °F): 1 fps per °F, as the CLI |
 | `powder_temp_f` | 70, the temperature the stated velocity was measured at, as the CLI |
@@ -338,9 +445,11 @@ bridge("meta.version", {})
 
 # Every command reachable in this build:
 bridge("meta.capabilities", {})["result"]["commands"]
-# => ["meta.capabilities", "meta.version", "solve", "card.come_ups", "card.range_table",
-#     "card.wind", "profile.validate", "profile.normalize", "true.fit", "true.wind",
-#     "true.tall_target", "true.dsf", "true.plan", "true.dial_plan", "bc5d.info"]
+# => ["meta.capabilities", "meta.version", "solve", "atmosphere.density_altitude",
+#     "card.come_ups", "card.range_table", "card.wind", "profile.validate",
+#     "profile.normalize", "reticle.catalog", "reticle.describe", "reticle.hold",
+#     "reticle.holds", "reticle.import", "true.fit", "true.wind", "true.tall_target",
+#     "true.dsf", "true.plan", "true.dial_plan", "bc5d.info"]
 ```
 
 `command` is one of the names `meta.capabilities` reports; `request` is that command's
@@ -368,14 +477,36 @@ r["ok"]                                   # => true
 r["result"]["samples"].last["windage_m"]  # => -2.7677...
 ```
 
+One request is answered by the gem, not the engine: a `card.come_ups`, `card.range_table` or
+`card.wind` request with a `ballistic_coefficient` and no `drag_model` (or `null`). The
+engine's card service would fly that BC as G7, so that stored cards reprint; a BC is never
+flown without the model you name, so the gem answers in band, in the bridge's own shape:
+
+```ruby
+bridge("card.range_table", { "muzzle_velocity" => 2700.0, "ballistic_coefficient" => 0.475,
+                             "mass" => 168.0, "diameter" => 0.308, "zero_distance" => 100.0,
+                             "start" => 100.0, "end" => 1000.0, "step" => 100.0 })
+# => {"api_version"=>1, "engine_version"=>"0.51.0",
+#     "error"=>{"code"=>"invalid_request", "message"=>"ballistic_coefficient 0.475 was given
+#     without drag_model; a BC means nothing without the drag model it was published for, so
+#     pass drag_model (g1, g2, g5, g6, g7, g8, gi, gs or ra4)."}, "ok"=>false}
+```
+
+Add `"drag_model" => "g7"` (the card requests take the model in lower case) and the engine
+answers. The bridge's other commands that take a BC (`solve`, `profile.*`, `true.*`) require
+`drag_model` themselves.
+
 The `pdf` / `card.pdf` and `profile.import_a7p` commands are compiled out of this gem
 (it builds the engine with `default-features = false`); `meta.capabilities` lists only
 what this build can actually run.
 
 ### `BallisticsEngine.calculate_zero_angle(hash) => hash`
 
-Same bullet keys as `solve`, plus **required** `target_distance_yards` (and optional
-`target_height_inches`, `wind`, `atmosphere`; atmosphere readings work as for `solve`).
+Same bullet keys as `solve` (`bc` and `drag_model` among the required), plus **required**
+`target_distance_yards` (and optional `target_height_inches`, `wind`, `atmosphere`; atmosphere
+readings work as for `solve`). With `enable_coriolis` on it zeroes with Coriolis: the CLI's
+`zero` takes no Coriolis flags, so there is nothing to match. (`solve`'s `auto_zero` zeroes
+with Coriolis off, as the CLI's `trajectory --auto-zero` does.)
 `target_height_inches` is an offset from the line of sight, positive up; 0 (the default)
 zeroes on the line of sight, as the CLI's `ballistics zero` does.
 Returns `zero_angle_radians`, `zero_angle_degrees`, `zero_angle_moa`. Raises on
@@ -383,8 +514,11 @@ non-convergence.
 
 ### `BallisticsEngine.monte_carlo(hash) => hash`
 
-Bullet keys (optionally nested under `base_inputs`), with the defaults of `solve`, plus the
-spreads and the target. It solves no zero: it flies `muzzle_angle_degrees`.
+Bullet keys (optionally nested under `base_inputs`), with the defaults of `solve` (`bc` and
+`drag_model` among the required), plus the spreads and the target. It flies
+`muzzle_angle_degrees`, or with `"auto_zero" => true` and a muzzle angle of 0 the level-range
+zero at `zero_distance_yards` that `solve` flies. The shot's `atmosphere` and `wind` hashes fly
+as in `solve`.
 
 | Key | Default | The CLI's `monte-carlo` |
 |---|---|---|
@@ -395,11 +529,12 @@ spreads and the target. It solves no zero: it flies `muzzle_angle_degrees`.
 | `bc_std_dev` | 0.01 | 0.01 |
 | `wind_speed_std_dev_mph` | 0 | 1.0 |
 | wind direction SD | 0 (no key) | 0 |
-| `base_wind_speed_mph`, `base_wind_direction_degrees` | 0, 0 (the `wind` hash is not read) | 0, 0 |
+| `base_wind_speed_mph`, `base_wind_direction_degrees` | 0, 0. The shot's `wind` hash gives them too; both raises `ArgumentError`. | 0, 0 |
 | `target_distance_yards` | none: the trials are compared where the undisturbed shot ends | none, and then no hit probability |
 | `hit_radius_inches` | 11.81 (0.3 m) | 0.3 m |
 | `muzzle_height_inches`, `ground_threshold_yards` | the bore 1.5 m (59.06 in) above the ground, the ground at 0: a trial ends where it lands | the same |
-| air | 59 °F, 1013.25 hPa, 50 %, sea level; an `atmosphere` hash is not read | the same (`--humidity` 50) |
+| air | the `atmosphere` hash, read as in `solve`, except that a pressure left out is 1013.25 hPa; with no hash, 59 °F, 1013.25 hPa, 50 %, sea level | 59 °F, 1013.25 hPa, `--humidity` (50), sea level |
+| `max_range_yards`, `time_step_seconds`, `wind_segments` | raise `ArgumentError`: every trial flies until it lands or reaches twice the target distance (at least 2000 m), with the engine's 0.001 s step and one base wind | no such flags |
 | seed | none: every call draws fresh randomness | none unless `--seed` |
 
 The spreads are this gem's own. To run the CLI's, pass `"velocity_std_dev_fps" => 1.0,
@@ -410,6 +545,23 @@ Returns `ranges_yards`, `impact_velocities_fps`, `impact_positions`
 (`[{vertical_inches, lateral_inches}, ...]`, each from the undisturbed shot's point at the
 target), `hit_probability` (the share of trials within `hit_radius_inches` of that point) and
 `num_simulations`.
+### Warnings
+
+Each function warns (`Kernel#warn`, on `$stderr`) once for every key in its hash that it does
+not read, and then runs as if the key were not there. The warning names the function and the
+key, and the nearest key the function does read when one is within two edits:
+
+```
+BallisticsEngine.solve ignores key "twist_rate_inchs" (did you mean "twist_rate_inches"?)
+BallisticsEngine.solve ignores key "temprature_f" in "atmosphere" (did you mean "temperature_f"?)
+BallisticsEngine.solve ignores key :drag_model (keys are strings: did you mean "drag_model"?)
+BallisticsEngine.calculate_zero_angle ignores key "max_range_yards"
+```
+
+Keys inside `wind`, `atmosphere` and each `bc_segments_data` entry are checked too, and
+`monte_carlo` says when a key sits on the wrong side of `base_inputs`. To silence a warning,
+drop the key from the hash you pass that function.
+
 ## Development
 
 After checking out the repo, run `bundle install` to install dependencies.

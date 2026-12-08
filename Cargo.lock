@@ -54,6 +54,7 @@ version = "0.51.1"
 dependencies = [
  "ballistics-engine",
  "magnus",
+ "serde_json",
 ]
 
 [[package]]
