@@ -131,6 +131,19 @@ come first; the engine's, which this gem now links, follow under "Engine 0.52.0"
     the same shot reads -20.5197 (none), -28.6143 (logarithmic), -29.914 (latitude 45) and -30.0967 (latitude -45).
     It needs `latitude_degrees` at least 5 degrees from the equator; Coriolis need not be on, and
     `calculate_zero_angle` and `auto_zero` keep the latitude for it while leaving the Coriolis effect out of the zero.
+- **Wind segments with shear now get the shear.** `solve` with `wind_segments` dropped the shear model: with
+  `enable_wind_shear` on, `power_law`, `logarithmic` and `ekman_spiral` all flew the segments' wind as entered, the
+  same as `"none"`. It now applies the shear to each segment's wind, read as the wind at 10 m. The CLI refuses
+  `--wind-segment` with shear, so there is no CLI number to match. From a run of 0.51.1 against this release (168 gr,
+  G1 0.475, 2700 fps, launched at 2 degrees, lateral at 1200 yd in yards, no `atmosphere` hash):
+  - `[[10, 90, 3300]]`, 10 mph from 90 degrees for the whole flight: -4.4088 under every model before; now -4.6464
+    under `power_law` and -4.6825 under `logarithmic` (and `ekman_spiral`, which a shot this flat reads as
+    `logarithmic`).
+  - `[[10, 90, 600], [20, 90, 3300]]`: -5.9526 before; now -6.3563 under `power_law` and -6.4164 under `logarithmic`.
+
+  Shear off or `"none"` reads -4.4086 and -5.9523. That 0.0002 to 0.0003 yd is the 29.92 inHg air default above,
+  not the shear: this release flown at 1013.25 hPa gives -4.4088 and -5.9526. Code that turned shear on beside wind
+  segments and relied on it doing nothing should turn it off.
 - **New input `wind_layers`** (`solve`, `calculate_zero_angle`, `monte_carlo`): an array of
   `{"height_feet" => ..., "speed_mph" => ..., "direction_degrees" => ...}` hashes (feet above the ground, mph, the
   direction the wind comes FROM on the `wind` hash's scale), flown with `"wind_shear_model" => "custom_layers"`. The
