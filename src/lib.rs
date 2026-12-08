@@ -81,7 +81,7 @@ const SHOT_KEYS: &[&str] = &[
     "use_powder_sensitivity", "powder_temp_sensitivity", "powder_temp_f", "powder_temp_curve",
     "powder_curve_temp_f", "enable_wind_shear", "wind_shear_model", "use_bc_segments",
     "bc_segments", "bc_segments_data", "manufacturer", "bullet_model", "bullet_id",
-    "bullet_cluster", "wind", "atmosphere",
+    "bullet_cluster", "wind", "atmosphere", "wind_layers",
 ];
 /// Read by `solve` only.
 const SOLVE_KEYS: &[&str] = &[
@@ -251,6 +251,55 @@ fn drag_from_str(ruby: &magnus::Ruby, s: &str) -> Result<DragModel, Error> {
             ),
         )
     })
+}
+
+/// `wind_layers`: an array of hashes `{"height_feet", "speed_mph", "direction_degrees"}` (feet above
+/// the ground, mph, the direction the wind comes FROM on the `wind` hash's scale: 0 = headwind,
+/// 90 = from the right), which the `custom_layers` wind shear model flies. The layers are the wind,
+/// so the engine refuses them beside a `wind` speed or wind segments.
+fn extract_wind_layers(
+    ruby: &magnus::Ruby,
+    h: &RHash,
+) -> Result<Vec<ballistics_engine::wind_shear::WindLayer>, Error> {
+    let Some(arr) = h.lookup::<_, Option<RArray>>("wind_layers")? else {
+        return Ok(Vec::new());
+    };
+    let mut out = Vec::with_capacity(arr.len());
+    for i in 0..arr.len() {
+        let layer = arr.entry::<RHash>(i as isize).map_err(|_| {
+            Error::new(
+                ruby.exception_arg_error(),
+                format!("wind_layers[{i}] must be a hash with height_feet, speed_mph and direction_degrees"),
+            )
+        })?;
+        let mut keys = Vec::new();
+        layer.foreach(|k: Value, _v: Value| {
+            keys.push(String::try_convert(k).unwrap_or_default());
+            Ok(ForEach::Continue)
+        })?;
+        for k in &keys {
+            if !matches!(k.as_str(), "height_feet" | "speed_mph" | "direction_degrees") {
+                return Err(Error::new(
+                    ruby.exception_arg_error(),
+                    format!(
+                        "wind_layers[{i}]: unknown key '{k}': a layer is \
+                         {{\"height_feet\", \"speed_mph\", \"direction_degrees\"}}"
+                    ),
+                ));
+            }
+        }
+        let get = |key: &str| -> Result<f64, Error> {
+            layer.lookup::<_, Option<f64>>(key)?.ok_or_else(|| {
+                Error::new(ruby.exception_arg_error(), format!("wind_layers[{i}] needs {key}"))
+            })
+        };
+        out.push(ballistics_engine::wind_shear::WindLayer {
+            altitude_m: get("height_feet")? * 0.3048,
+            speed_mps: get("speed_mph")? * MPH_TO_MPS,
+            direction_deg: get("direction_degrees")?,
+        });
+    }
+    Ok(out)
 }
 
 /// Build WindConditions from an optional `wind` sub-hash (mph & degrees -> m/s & radians).
@@ -526,6 +575,7 @@ fn build_inputs(ruby: &magnus::Ruby, h: &RHash) -> Result<BallisticInputs, Error
         // wind shear
         enable_wind_shear,
         wind_shear_model,
+        wind_layers: extract_wind_layers(ruby, h)?,
         // sampling
         enable_trajectory_sampling: opt_bool(h, "enable_trajectory_sampling", false)?,
         // BC segments
@@ -573,9 +623,9 @@ fn level_range_zero(
     let mut level = inputs.clone();
     level.shooting_angle = 0.0;
     level.cant_angle = 0.0;
-    level.enable_coriolis = false;
-    level.latitude = None;
-    level.shot_azimuth = 0.0;
+    // The engine's rule: Coriolis, bearing and (unless ekman_spiral reads it) the latitude
+    // belong to the shot, not the zero.
+    level.clear_shot_coriolis();
     // Zero on the line of sight, the same call `calculate_zero_angle` makes.
     let angle = calculate_zero_angle_with_station_presence(
         level,

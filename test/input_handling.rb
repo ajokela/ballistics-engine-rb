@@ -66,9 +66,9 @@ STILL = { "num_simulations" => 3, "velocity_std_dev_fps" => 0.0, "angle_std_dev_
 #    value 'foo' for '--wind-shear-model <WIND_SHEAR_MODEL>' [possible values: none,
 #    logarithmic, power_law, ekman_spiral, custom_layers]). Before 0.52.0 the name went to the
 #    solver as given, which flew a kebab-case alias, another letter case or a typo as the power
-#    law. A shot lofted 5 degrees climbs to where the models differ. Engine 0.52.0 applies no
-#    Ekman spiral or custom layers, so with shear on it refuses those two models by name: an
-#    alias of either reaches that refusal under its canonical name.
+#    law. A shot lofted 5 degrees climbs to where the models differ. Engine 0.52.0 flies
+#    ekman_spiral (needs latitude_degrees at least 5 degrees from the equator) and custom_layers
+#    (needs wind_layers); section 1b pins both against the CLI.
 shear = CLI_FLIGHT.merge("enable_wind_shear" => true, "wind" => { "speed_mph" => 10.0, "direction_degrees" => 90.0 })
 lofted = shear.merge("muzzle_angle_degrees" => 5.0, "max_range_yards" => 3000.0)
 drift = ->(m) { BallisticsEngine.solve(lofted.merge("wind_shear_model" => m))["points"].last["z"] }
@@ -87,24 +87,20 @@ failures += check(canon["logarithmic"] != canon["power_law"] && canon["power_law
     failures += check(got == canon[model], "wind_shear_model #{m.inspect} flies as #{model.inspect} (#{got.inspect})")
   end
 end
-unapplied = {
-  "ekman_spiral" => "wind shear model 'ekman_spiral' is not applied to a trajectory: an Ekman spiral is the wind " \
-                    "above the surface layer and needs a geostrophic wind that no input supplies. The models " \
-                    "applied are logarithmic and power_law; none applies no shear",
-  "custom_layers" => "wind shear model 'custom_layers' is not applied to a trajectory: no input supplies the wind " \
-                     "layers it needs. The models applied are logarithmic and power_law; none applies no shear"
-}
+# Aliases of the two newer models read as the model they name (a latitude and layers supplied).
+LAYERS_1 = [{ "height_feet" => 100.0, "speed_mph" => 10.0, "direction_degrees" => 90.0 }].freeze
 { "ekman_spiral" => %w[ekman_spiral ekman-spiral ekman EKMAN_SPIRAL Ekman Ekman-Spiral],
   "custom_layers" => %w[custom_layers custom-layers custom Custom_Layers CUSTOM] }.each do |model, names|
+  extra = model == "ekman_spiral" ? { "latitude_degrees" => 45.0 } : { "wind_layers" => LAYERS_1, "wind" => nil }
+  base = CLI_FLIGHT.merge("enable_wind_shear" => true, "muzzle_angle_degrees" => 5.0, "max_range_yards" => 3000.0).merge(extra).compact
+  want = BallisticsEngine.solve(base.merge("wind_shear_model" => model))["points"].last["z"]
   names.each do |m|
-    e = begin
-      drift.(m)
-      nil
-    rescue StandardError => err
-      err
+    got = begin
+      BallisticsEngine.solve(base.merge("wind_shear_model" => m))["points"].last["z"]
+    rescue StandardError => e
+      e.message[0, 60]
     end
-    failures += check(e.is_a?(RuntimeError) && e.message == unapplied[model],
-                      "wind_shear_model #{m.inspect} is read as #{model.inspect}, which the engine refuses to fly (#{e.class})")
+    failures += check(got == want, "wind_shear_model #{m.inspect} flies as #{model.inspect} (#{got.inspect})")
   end
 end
 off = BallisticsEngine.solve(CLI_FLIGHT.merge("wind_shear_model" => "Ekman"))["points"].last["z"]
@@ -125,11 +121,60 @@ failures += check(!raises?(StandardError) {
   BallisticsEngine.calculate_zero_angle(shear.merge("wind_shear_model" => "Power-Law", "target_distance_yards" => 100.0))
   BallisticsEngine.monte_carlo(shear.merge(STILL, "wind_shear_model" => "LOGARITHMIC"))
 }, "calculate_zero_angle and monte_carlo take the aliases too")
-failures += check(raises?(RuntimeError, unapplied["ekman_spiral"]) {
-  BallisticsEngine.calculate_zero_angle(shear.merge("wind_shear_model" => "ekman", "target_distance_yards" => 100.0))
-} && raises?(RuntimeError, unapplied["custom_layers"]) {
-  BallisticsEngine.monte_carlo(shear.merge(STILL, "wind_shear_model" => "custom"))
-}, "calculate_zero_angle and monte_carlo reach the engine's refusal of the unapplied models")
+
+# 1b. ekman_spiral and custom_layers are flown (engine 0.52.0). Oracle: the CLI at engine 0.52.0,
+#     `trajectory -v 2700 -b 0.475 -m 168 -d 0.308 --angle A --max-range N --wind-speed 10
+#     --wind-direction D --ignore-ground-impact --enable-wind-shear --wind-shear-model M`.
+def lateral(extra, angle, yards, wind_dir = 90.0)
+  req = CLI_FLIGHT.merge("enable_wind_shear" => true, "muzzle_angle_degrees" => angle,
+                         "max_range_yards" => yards * 1.02).merge(extra)
+  req["wind"] = { "speed_mph" => 10.0, "direction_degrees" => wind_dir } if wind_dir
+  at(BallisticsEngine.solve(req)["points"], yards, "z")
+end
+log2 = lateral({ "wind_shear_model" => "logarithmic" }, 2.0, 1200)
+failures += check(close?(log2, -4.6824, 1e-3), "2 degree shot, logarithmic is the CLI's -4.6824 yd (#{log2.round(4)})")
+[45.0, -45.0].each do |lat|
+  e = lateral({ "wind_shear_model" => "ekman_spiral", "latitude_degrees" => lat }, 2.0, 1200)
+  failures += check(e == log2, "flat shot: ekman_spiral at #{lat} equals logarithmic exactly (#{e.round(4)})")
+end
+head = ->(extra) { lateral(extra, 10.0, 2500, 0.0) }
+n = head.({ "wind_shear_model" => "ekman_spiral", "latitude_degrees" => 45.0 })
+so = head.({ "wind_shear_model" => "ekman_spiral", "latitude_degrees" => -45.0 })
+lg = head.({ "wind_shear_model" => "logarithmic" })
+failures += check(close?(lg, 0.0, 1e-6), "lofted headwind: logarithmic lateral is 0 (#{lg})")
+failures += check(close?(n, -1.2951, 2e-3), "lofted headwind, latitude 45: the CLI's -1.2951 yd, veering (#{n.round(4)})")
+failures += check(close?(so, 1.2951, 2e-3), "lofted headwind, latitude -45: the CLI's +1.2951 yd, backing (#{so.round(4)})")
+cn = lateral({ "wind_shear_model" => "ekman_spiral", "latitude_degrees" => 45.0 }, 10.0, 2500)
+failures += check(close?(cn, -29.9140, 5e-3), "lofted crosswind, latitude 45: the CLI's -29.9140 yd (#{cn.round(4)})")
+[[{}, "needs the latitude"], [{ "latitude_degrees" => 3.0 }, "at least 5 degrees"],
+ [{ "latitude_degrees" => -3.0 }, "at least 5 degrees"]].each do |kw, frag|
+  failures += check(raises?(RuntimeError, frag) { lateral({ "wind_shear_model" => "ekman_spiral" }.merge(kw), 2.0, 1200) },
+                    "ekman_spiral #{kw.empty? ? 'without a latitude' : kw.inspect} raises the engine's message")
+end
+custom = ->(layers, wind_dir = nil, angle = 2.0) {
+  lateral({ "wind_shear_model" => "custom_layers", "wind_layers" => layers }, angle, 1200, wind_dir)
+}
+one = custom.([{ "height_feet" => 110.0, "speed_mph" => 10.0, "direction_degrees" => 90.0 }])
+const = lateral({ "enable_wind_shear" => false }, 2.0, 1200)
+failures += check(close?(one, const, 1e-6) && close?(one, -4.4077, 1e-3), "one layer equals a constant 10 mph wind, the CLI's -4.4077 yd (#{one.round(4)}, constant #{const.round(4)}, diff #{(one - const).abs})")
+two = custom.([{ "height_feet" => 0.0, "speed_mph" => 10.0, "direction_degrees" => 90.0 },
+               { "height_feet" => 100.0, "speed_mph" => 20.0, "direction_degrees" => 90.0 }])
+failures += check(close?(two, -6.4038, 2e-3), "two layers (10 mph at 0 ft, 20 mph at 100 ft): the CLI's -6.4038 yd (#{two.round(4)})")
+failures += check(raises?(RuntimeError, "entered wind") { custom.(LAYERS_1, 90.0) }, "layers plus a wind are refused")
+failures += check(raises?(RuntimeError, "needs at least one wind layer") { lateral({ "wind_shear_model" => "custom_layers" }, 2.0, 1200) },
+                  "custom_layers without layers is refused")
+failures += check(raises?(RuntimeError, "not custom_layers") {
+  lateral({ "wind_shear_model" => "power_law", "wind_layers" => LAYERS_1 }, 2.0, 1200, nil)
+}, "layers without the model are refused")
+failures += check(raises?(ArgumentError, "unknown key 'speed'") {
+  custom.([{ "height_feet" => 0.0, "speed" => 10.0, "direction_degrees" => 90.0 }])
+}, "a layer with an unknown key is refused")
+failures += check(raises?(ArgumentError, "invalid value 'bogus'") { lateral({ "wind_shear_model" => "bogus" }, 2.0, 1200) },
+                  "an unknown model name is refused")
+failures += check(close?(BallisticsEngine.calculate_zero_angle(CLI_FLIGHT.merge("enable_wind_shear" => true, "wind_shear_model" => "ekman_spiral",
+                                                                           "latitude_degrees" => 45.0, "target_distance_yards" => 100.0))["zero_angle_radians"],
+                         BallisticsEngine.calculate_zero_angle(CLI_FLIGHT.merge("target_distance_yards" => 100.0))["zero_angle_radians"], 1e-9),
+                  "calculate_zero_angle with ekman_spiral keeps the latitude the model needs (no refusal)")
 
 # 2. drag_model typos raise (the parser is the CLI's; cli_defaults.rb pins the nine models).
 ["G 7", "G7 ", "G77", "g71"].each do |m|
