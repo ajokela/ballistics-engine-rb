@@ -277,10 +277,48 @@ fn build_inputs(ruby: &magnus::Ruby, h: &RHash) -> Result<BallisticInputs, Error
 }
 
 /// Calculate a trajectory from an imperial Ruby hash. Returns a Ruby hash.
+///
+/// By default the stated `muzzle_angle_degrees` is flown as given (0 = a level bore) and
+/// `zero_distance_yards` is not used to aim. With `"auto_zero" => true` and a muzzle angle of 0,
+/// the angle that zeroes on the LINE OF SIGHT at `zero_distance_yards` is solved first (same
+/// wind and atmosphere as the flight, as the CLI's `trajectory --auto-zero` does) and flown. A
+/// non-zero `muzzle_angle_degrees` wins: it is flown as given and nothing is solved.
+///
+/// Each point's `y` is the height relative to the bore at the muzzle; `drop_inches` is the
+/// distance BELOW the line of sight (negative = above), the sign of the engine's sampled drop.
+/// The line of sight is horizontal at `muzzle_height + sight_height`.
 fn solve_trajectory(ruby: &magnus::Ruby, h: RHash) -> Result<RHash, Error> {
-    let inputs = build_inputs(ruby, &h)?;
+    let mut inputs = build_inputs(ruby, &h)?;
     let wind = build_wind(&h)?;
     let (atmosphere, presence) = build_atmosphere(&h)?;
+    let line_of_sight_m = inputs.muzzle_height + inputs.sight_height;
+
+    if opt_bool(&h, "auto_zero", false)? && inputs.muzzle_angle == 0.0 {
+        let zero_distance_m = inputs.target_distance;
+        // Zero on the line of sight, the same call `calculate_zero_angle` makes.
+        let angle = calculate_zero_angle_with_station_presence(
+            inputs.clone(),
+            zero_distance_m,
+            line_of_sight_m,
+            wind.clone(),
+            atmosphere.clone(),
+            presence,
+        )
+        .map_err(|e| {
+            Error::new(
+                ruby.exception_runtime_error(),
+                format!(
+                    "Unable to find zero angle for zero distance {}: {e}",
+                    zero_distance_m / YARDS_TO_METERS
+                ),
+            )
+        })?;
+        // A zero copied onto separate flight inputs carries the horizontal zero offsets in
+        // azimuth (the elevation angle cannot); both are 0 unless set.
+        let bias = inputs.windage_zero_bias_rad(zero_distance_m);
+        inputs.muzzle_angle = angle;
+        inputs.azimuth_angle += bias;
+    }
 
     let mut solver =
         TrajectorySolver::new_with_station_presence(inputs, wind, atmosphere, presence);
@@ -315,6 +353,10 @@ fn solve_trajectory(ruby: &magnus::Ruby, h: RHash) -> Result<RHash, Error> {
         ph.aset("z", point.position.z / YARDS_TO_METERS)?;
         ph.aset("velocity_fps", point.velocity_magnitude / FPS_TO_MPS)?;
         ph.aset("energy_ftlbs", point.kinetic_energy * JOULES_TO_FTLBS)?;
+        ph.aset(
+            "drop_inches",
+            (line_of_sight_m - point.position.y) * METERS_TO_INCHES,
+        )?;
         points.push(ph)?;
     }
     out.aset("points", points)?;

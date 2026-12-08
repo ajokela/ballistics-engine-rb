@@ -2,6 +2,40 @@
 
 High-performance ballistics calculations library for Ruby, powered by Rust.
 
+## Updating from 0.51.0
+
+**What moves.** `BallisticsEngine.calculate_zero_angle` took `target_height_inches` as the height
+of the aim point above the bore, so the default of 0 zeroed on the bore line, one sight height
+below the line of sight. It now treats it as an offset from the line of sight (positive up), and
+the default 0 zeroes on the line of sight, as the CLI's `ballistics zero` does. Any code that
+used the default gets a larger angle and a bullet that flies higher.
+
+For a 175 gr, 2650 fps, 0.308 in bullet with a 1.5 in sight height zeroed at 100 yd:
+
+| Load | 0.51.0 zero angle | 0.51.1 zero angle |
+|---|---|---|
+| G7, BC 0.262 | 0.720215 mrad | 1.136780 mrad |
+| G1, BC 0.505 | 0.720215 mrad | 1.138306 mrad |
+
+Flown at those angles (G7), the bullet lands 1.50 in higher at 100 yd, 4.50 in higher at 300 yd
+and 9.00 in higher at 600 yd. To get the old angle back, pass
+`"target_height_inches" => -sight_height_inches`.
+
+Nothing else moves: `solve` without `auto_zero` returns exactly the numbers 0.51.0 did.
+
+**What is new.**
+- `"auto_zero" => true` on `solve`: zeroes on the line of sight at `zero_distance_yards` and
+  flies that angle, as the CLI's `trajectory --auto-zero` does. A non-zero `muzzle_angle_degrees`
+  wins over it.
+- `drop_inches` on every point of `solve`: inches below the line of sight. `y` is unchanged and
+  is the height relative to the bore at the muzzle, not a "drop" (the old example printed it
+  under that label).
+
+**Newly erroring calls.** None: no existing key changes meaning except the zero target height
+above, and `solve` without `auto_zero` cannot fail where it did not before. Zeroing on the line
+of sight raised no new non-convergence in a 1,152-case sweep of velocity, BC, zero distance
+(10 to 2,500 yd), sight height and drag model.
+
 ## Features
 
 - **4-DOF Trajectory Modeling** - Complete trajectory calculations with realistic physics
@@ -50,6 +84,9 @@ result = BallisticsEngine.solve(
   "sight_height_inches"    => 1.5,
   "zero_distance_yards"    => 100.0,
   "drag_model"             => "G7",    # G1 | G7 | G8
+  # Zero on the line of sight at zero_distance_yards, then fly (as the CLI's
+  # `trajectory --auto-zero` does). Without it the bullet flies muzzle_angle_degrees, a level bore by default.
+  "auto_zero"              => true,
   "wind"       => { "speed_mph" => 10.0, "direction_degrees" => 90.0 },
   # Readings: pass the ones you have and leave the rest out (see "Atmosphere" below).
   "atmosphere" => { "temperature_f" => 72.0, "pressure_inhg" => 29.31,
@@ -59,10 +96,15 @@ result = BallisticsEngine.solve(
 puts "Max range:       #{result['max_range_yards'].round(1)} yd"
 puts "Time of flight:  #{result['time_of_flight'].round(3)} s"
 puts "Impact velocity: #{result['impact_velocity_fps'].round(1)} fps"
-result["points"].each do |p|
-  puts "  range #{p['x'].round(1)}yd  drop #{p['y'].round(2)}yd  vel #{p['velocity_fps'].round(1)}fps"
+result["points"].each_slice(20).map(&:first).each do |p|
+  puts "  range #{p['x'].round(1)}yd  drop #{p['drop_inches'].round(2)}in  vel #{p['velocity_fps'].round(1)}fps"
 end
 ```
+
+Each point's `y` is the height in yards relative to the bore at the muzzle (not the line of
+sight). `drop_inches` is the distance BELOW the line of sight (negative = above it), the sign of
+the engine's sampled `drop_inches`; the line of sight is horizontal at `sight_height_inches`
+above the bore (plus `muzzle_height_inches`). A bullet zeroed at 100 yd reads 0.00 there.
 
 ### Velocity-dependent BC (`bc_segments`)
 
@@ -117,8 +159,20 @@ keys** in imperial units. Unknown keys are ignored; only the seven marked requir
 **Required:** `bc`, `bullet_weight_grains`, `muzzle_velocity_fps`, `bullet_diameter_inches`,
 `bullet_length_inches`, `sight_height_inches`, `zero_distance_yards`.
 
+**`zero_distance_yards` and `auto_zero`.** By default `solve` flies `muzzle_angle_degrees`
+as given (0 = a level bore) and does not use `zero_distance_yards` to aim. With
+`"auto_zero" => true` and a `muzzle_angle_degrees` of 0, it first solves the angle that zeroes on
+the line of sight at `zero_distance_yards`, in the same wind and atmosphere as the flight, and
+flies that. A non-zero `muzzle_angle_degrees` wins: it is flown as given and nothing is solved.
+A zero that cannot be found raises `RuntimeError`.
+
+**Points.** `points` entries carry `time`, `x`, `y`, `z` (yards; `y` is relative to the bore at
+the muzzle), `velocity_fps`, `energy_ftlbs` and `drop_inches` (inches below the line of sight at
+`muzzle_height + sight_height`; negative = above it).
+
 **Optional (selected):**
-- Aim/geometry: `drag_model`("G7"), `shooting_angle_degrees`, `muzzle_angle_degrees`,
+- Aim/geometry: `drag_model`("G7"), `shooting_angle_degrees`, `muzzle_angle_degrees`(0, a level bore; flown as given),
+  `auto_zero`(false; see below),
   `twist_rate_inches`(10), `is_right_twist`(true), `muzzle_height_inches`, `target_height_inches`.
 - Wind: `wind` = `{speed_mph, direction_degrees}`; `wind_segments` = `[[speed_mph, angle_deg, until_yards], ...]`.
 - Atmosphere: `atmosphere` = `{temperature_f, pressure_inhg, humidity_percent, altitude_feet}`.

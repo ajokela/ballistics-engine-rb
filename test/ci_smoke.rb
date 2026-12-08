@@ -151,5 +151,86 @@ up = BallisticsEngine.calculate_zero_angle(
 failures += check((up - 1.5533447265625002e-3).abs < 1e-9 && up > 1.13677978515625e-3,
                   "zero G7 with a +1.5 in offset is steeper (#{up} rad)")
 
+# auto_zero: zero on the LINE OF SIGHT at zero_distance_yards, then fly. The CLI numbers are
+# `ballistics trajectory -v 2650 -b BC -m 175 -d 0.308 --sight-height 1.5 --drag-model G
+# --auto-zero 100 --max-range 700 --full --ignore-ground-impact -o json` (0.51.0, empty HOME):
+# inches below the line of sight at 300 / 600 yd. `drop_inches` is that distance (positive =
+# below); `y` stays the height relative to the bore.
+def drop_at(points, x_yd)
+  k = points.index { |pt| pt["x"] >= x_yd }
+  k = [[k - 1, 0].max, points.size - 3].min
+  three = points[k, 3]
+  three.each_index.sum do |i|
+    term = three[i]["drop_inches"]
+    three.each_index { |j| term *= (x_yd - three[j]["x"]) / (three[i]["x"] - three[j]["x"]) unless j == i }
+    term
+  end
+end
+
+def y_in_at(points, x_yd)
+  k = points.index { |pt| pt["x"] >= x_yd }
+  a, b = points[k - 1], points[k]
+  (a["y"] + (x_yd - a["x"]) / (b["x"] - a["x"]) * (b["y"] - a["y"])) * 36.0
+end
+
+fly = { "bullet_weight_grains" => 175.0, "muzzle_velocity_fps" => 2650.0,
+        "bullet_diameter_inches" => 0.308, "bullet_length_inches" => 1.2,
+        "sight_height_inches" => 1.5, "zero_distance_yards" => 100.0, "max_range_yards" => 700.0 }
+# Default-flight y (inches, bore frame) at 100 / 300 / 600 yd as the released gem 0.51.0 returned it.
+v0510_y = { "G7" => [-2.5921736315909905, -25.608711497143346, -119.87216158283034],
+            "G1" => [-2.5958796839092897, -25.72571425436252, -121.1426015674443] }
+{ ["G7", 0.262] => [14.8259, 96.8052], ["G1", 0.505] => [14.9266, 98.0452] }.each do |(model, bc), cli|
+  load = fly.merge("drag_model" => model, "bc" => bc)
+  off = BallisticsEngine.solve(load)
+  on = BallisticsEngine.solve(load.merge("auto_zero" => true))
+
+  p = off["points"][40]
+  failures += check((p["drop_inches"] - (1.5 - p["y"] * 36.0)).abs < 1e-9,
+                    "#{model} drop_inches = sight height - y")
+  failures += check(off == BallisticsEngine.solve(load.merge("auto_zero" => false)) &&
+                    off["points"].map { |pt| pt["y"] } ==
+                      BallisticsEngine.solve(load.merge("muzzle_angle_degrees" => 0.0))["points"].map { |pt| pt["y"] },
+                    "#{model} without auto_zero the flight is the level bore it was")
+  [100.0, 300.0, 600.0].zip(v0510_y[model]).each do |x, want|
+    failures += check((y_in_at(off["points"], x) - want).abs < 1e-6,
+                      "#{model} default flight y at #{x.to_i} yd is 0.51.0's (#{want.round(4)} in)")
+  end
+  failures += check(drop_at(on["points"], 100.0).abs < 0.01,
+                    "#{model} auto_zero: drop at the 100 yd zero is #{drop_at(on['points'], 100.0).round(4)} in")
+  failures += check((y_in_at(on["points"], 100.0) - 1.5).abs < 0.01,
+                    "#{model} auto_zero: y at 100 yd is the sight height above the bore")
+  [300.0, 600.0].zip(cli).each do |x, want|
+    got = drop_at(on["points"], x)
+    failures += check((got - want).abs < 0.01,
+                      "#{model} auto_zero: drop at #{x.to_i} yd #{got.round(4)} in matches the CLI's --auto-zero 100 (#{want})")
+  end
+
+  # auto_zero flies the angle calculate_zero_angle returns.
+  z = BallisticsEngine.calculate_zero_angle(load.merge("target_distance_yards" => 100.0))["zero_angle_degrees"]
+  explicit = BallisticsEngine.solve(load.merge("muzzle_angle_degrees" => z))
+  failures += check(explicit["points"].map { |pt| pt["y"] } == on["points"].map { |pt| pt["y"] },
+                    "#{model} auto_zero flies the calculate_zero_angle angle")
+
+  # A muzzle angle that was given wins over auto_zero.
+  given = load.merge("muzzle_angle_degrees" => 0.2)
+  failures += check(BallisticsEngine.solve(given.merge("auto_zero" => true))["points"].map { |pt| pt["y"] } ==
+                    BallisticsEngine.solve(given)["points"].map { |pt| pt["y"] },
+                    "#{model} auto_zero with a muzzle angle given flies the given angle")
+end
+
+# The line of sight moves with a raised muzzle, and the zero is solved in the flight's own air.
+raised = BallisticsEngine.solve(fly.merge("drag_model" => "G7", "bc" => 0.262, "muzzle_height_inches" => 60.0,
+                                          "auto_zero" => true))
+failures += check(drop_at(raised["points"], 100.0).abs < 0.01,
+                  "auto_zero with a 60 in muzzle height: drop at 100 yd is #{drop_at(raised['points'], 100.0).round(4)} in")
+thin = BallisticsEngine.solve(fly.merge(
+  "drag_model" => "G7", "bc" => 0.262, "auto_zero" => true,
+  "wind" => { "speed_mph" => 10.0, "direction_degrees" => 90.0 },
+  "atmosphere" => { "temperature_f" => 20.0, "pressure_inhg" => 24.0, "humidity_percent" => 30.0,
+                    "altitude_feet" => 5000.0 }
+))
+failures += check(drop_at(thin["points"], 100.0).abs < 0.02,
+                  "auto_zero in 20 F / 24 inHg air with a crosswind: drop at 100 yd is #{drop_at(thin['points'], 100.0).round(4)} in")
+
 puts(failures.zero? ? "\nALL CHECKS PASSED" : "\n#{failures} CHECK(S) FAILED")
 exit(failures.zero? ? 0 : 1)
