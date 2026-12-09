@@ -1,22 +1,24 @@
 use magnus::{function, prelude::*, r_hash::ForEach, Error, RArray, RHash, RString, Ruby, Symbol, Value};
 use ballistics_engine::{
-    AtmosphericConditions, BCSegmentData, BallisticInputs, DragModel, MonteCarloParams,
-    StationAtmospherePresence, TrajectorySolver, WindConditions,
+    AtmosphericConditions, BCSegmentData, BallisticInputs, BallisticsError, DragModel, MonteCarloParams,
+    StationAtmospherePresence, TrajectorySolver, WindConditions, DEFAULT_HIT_RADIUS_M,
     calculate_zero_angle_with_station_presence, run_monte_carlo_with_station_presence,
 };
 use ballistics_engine::wind::WindSegment;
 
-// Unit conversion constants
-const GRAINS_TO_KG: f64 = 0.00006479891;
-const FPS_TO_MPS: f64 = 0.3048;
-const YARDS_TO_METERS: f64 = 0.9144;
-const INCHES_TO_METERS: f64 = 0.0254;
-const MPH_TO_MPS: f64 = 0.44704;
+// Unit conversions: the engine's exact constants, each a definition or the reciprocal of one,
+// so the gem converts every unit with the factor the engine and the CLI use (engine 0.53.0).
+// Through 0.52.0 the gem used rounded factors for three of them: 33.8639 hPa per inHg,
+// 39.37007874 in per m and 0.737562 ft-lbf per J.
+use ballistics_engine::constants::{
+    FOOT_POUNDS_PER_JOULE as JOULES_TO_FTLBS, FPS_TO_MPS, GRAINS_TO_KG,
+    HPA_PER_INHG as INHG_TO_HPA, INCHES_PER_METER as METERS_TO_INCHES,
+    METERS_PER_FOOT as FEET_TO_METERS, METERS_PER_INCH as INCHES_TO_METERS,
+    METERS_PER_YARD as YARDS_TO_METERS, MPS_PER_MPH as MPH_TO_MPS, STANDARD_PRESSURE_HPA,
+};
+/// km/h per mph, exact by definition (1 mi = 1.609344 km), for the engine's km/h wind segments.
 const MPH_TO_KMH: f64 = 1.609344;
-const INHG_TO_HPA: f64 = 33.8639;
 const DEGREES_TO_RADIANS: f64 = std::f64::consts::PI / 180.0;
-const JOULES_TO_FTLBS: f64 = 0.737562;
-const METERS_TO_INCHES: f64 = 39.37007874;
 
 // Defaults taken from the CLI, so that a key left out flies what the CLI flies when the same
 // flag is left out.
@@ -36,16 +38,15 @@ const DEFAULT_MAX_RANGE_YARDS: f64 = 1000.0;
 const DEFAULT_POWDER_SENSITIVITY_MPS_PER_C: f64 = FPS_TO_MPS * 9.0 / 5.0;
 /// `powder_temp_f` left out: the CLI's linear-model reference temperature, 70 F.
 const DEFAULT_POWDER_TEMP_F: f64 = 70.0;
-/// An `atmosphere` temperature or pressure left out: the CLI's imperial 59 F and 29.92 inHg.
+/// An `atmosphere` temperature left out: the CLI's imperial 59 F. A pressure left out is the
+/// ICAO 1013.25 hPa (`STANDARD_PRESSURE_HPA`, 29.9213 inHg) in every function, as the CLI's
+/// imperial `--pressure` left out from engine 0.53.0. Through 0.52.0 `solve` and
+/// `calculate_zero_angle` took 29.92 inHg (1013.21 hPa), then the CLI's imperial default.
 const DEFAULT_TEMPERATURE_F: f64 = 59.0;
-const DEFAULT_PRESSURE_INHG: f64 = 29.92;
 /// `monte_carlo` geometry left out: the CLI's `monte-carlo` bore 1.5 m above the ground, with
 /// the ground at 0, so a trial that falls to the ground ends there.
 const MONTE_CARLO_BORE_HEIGHT_M: f64 = 1.5;
 const MONTE_CARLO_GROUND_M: f64 = 0.0;
-/// `monte_carlo` pressure left out: the CLI's `monte-carlo` air, 1013.25 hPa (it has no
-/// `--pressure`). `solve` and `calculate_zero_angle` take the CLI's imperial 29.92 inHg.
-const MONTE_CARLO_PRESSURE_HPA: f64 = 1013.25;
 
 /// The names `wind_shear_model` takes, each with the model it flies: the CLI's
 /// `--wind-shear-model` names and aliases (`WindShearModelArg`), matched in any letter case.
@@ -136,6 +137,18 @@ fn opt_bool(h: &RHash, key: &str, default: bool) -> Result<bool, Error> {
         )),
     }
 }
+/// The message of the engine's refusal of a solve, raised as RuntimeError: the engine's own
+/// words, except for a flight carried above the modelled atmosphere (an absurd muzzle velocity
+/// or wind), which is named in this gem's units, fps, mph and feet, as the CLI's imperial
+/// `trajectory` names it (engine 0.53.0; 0.52.0 refused such a flight as air colder than
+/// absolute zero, blaming the temperature).
+fn engine_message(e: &BallisticsError) -> String {
+    match e.flight_above_atmosphere() {
+        Some(flight) => flight.message_in(true),
+        None => e.to_string(),
+    }
+}
+
 /// True when the hash holds the key with a value other than nil.
 fn given(h: &RHash, key: &str) -> bool {
     h.get(key).is_some_and(|v| !v.is_nil())
@@ -294,7 +307,7 @@ fn extract_wind_layers(
             })
         };
         out.push(ballistics_engine::wind_shear::WindLayer {
-            altitude_m: get("height_feet")? * 0.3048,
+            altitude_m: get("height_feet")? * FEET_TO_METERS,
             speed_mps: get("speed_mph")? * MPH_TO_MPS,
             direction_deg: get("direction_degrees")?,
         });
@@ -322,19 +335,16 @@ fn build_wind(h: &RHash) -> Result<WindConditions, Error> {
 /// (0-100), pressure is hPa, temp is Celsius.
 ///
 /// A `temperature_f` or `pressure_inhg` key that is present (and not nil) is a reading and
-/// flies exactly as given, whatever its value and whatever the altitude. A key left out takes
-/// the 59 °F / 29.92 inHg default, as the CLI's imperial `--temperature` / `--pressure` left
-/// out, and keeps the engine's legacy rule: above 1 m of altitude the default becomes the
-/// ICAO standard air there, as an omitted value always has. No `atmosphere` hash is the same
-/// as an empty one: nothing is a reading, at sea level, 59 °F and 29.92 inHg (1013.21 hPa),
-/// 50 % humidity. (Before 0.52.0 no hash flew 1013.25 hPa, which the CLI's imperial default
-/// is not.)
-///
-/// `default_pressure_hpa` is the pressure a left-out `pressure_inhg` takes: 29.92 inHg for
-/// `solve` and `calculate_zero_angle`, the CLI `monte-carlo`'s 1013.25 hPa for `monte_carlo`.
+/// flies exactly as given, whatever its value and whatever the altitude, converted with the
+/// exact inch of mercury (33.86388640341 hPa). A key left out takes the 59 °F / 1013.25 hPa
+/// default, as the CLI's imperial `--temperature` / `--pressure` left out, and keeps the
+/// engine's legacy rule: above 1 m of altitude the default becomes the ICAO standard air
+/// there, as an omitted value always has. No `atmosphere` hash is the same as an empty one:
+/// nothing is a reading, at sea level, 59 °F and 1013.25 hPa, 50 % humidity, in every
+/// function. (0.52.0 flew 29.92 inHg, 1013.21 hPa, in `solve` and `calculate_zero_angle`, and
+/// converted a typed inHg with the rounded 33.8639.)
 fn build_atmosphere(
     h: &RHash,
-    default_pressure_hpa: f64,
 ) -> Result<(AtmosphericConditions, StationAtmospherePresence), Error> {
     let a = h.lookup::<_, Option<RHash>>("atmosphere")?;
     let read = |key: &str| -> Result<Option<f64>, Error> {
@@ -350,9 +360,9 @@ fn build_atmosphere(
     Ok((
         AtmosphericConditions {
             temperature: (temp_f - 32.0) * 5.0 / 9.0,
-            pressure: pressure_inhg.map_or(default_pressure_hpa, |p| p * INHG_TO_HPA),
+            pressure: pressure_inhg.map_or(STANDARD_PRESSURE_HPA, |p| p * INHG_TO_HPA),
             humidity: read("humidity_percent")?.unwrap_or(50.0),
-            altitude: read("altitude_feet")?.unwrap_or(0.0) * FPS_TO_MPS,
+            altitude: read("altitude_feet")?.unwrap_or(0.0) * FEET_TO_METERS,
         },
         presence,
     ))
@@ -603,7 +613,54 @@ fn build_inputs(ruby: &magnus::Ruby, h: &RHash) -> Result<BallisticInputs, Error
         inputs.sample_interval = si * YARDS_TO_METERS;
     }
 
+    if let Some(why) = flag_refusal(&inputs) {
+        return Err(Error::new(ruby.exception_arg_error(), why));
+    }
     Ok(inputs)
+}
+
+/// Why a true/false key cannot fly with the rest of the hash, or None. Each is a key the engine
+/// would accept and then skip without a word, which the CLI refuses from engine 0.53.0 (its
+/// `trajectory --enable-coriolis` without `--latitude` and `--use-cluster-bc` beside BC
+/// segments or a non-G7 BC exit 1). Through 0.52.0 this gem flew such a hash: no Coriolis, or
+/// no cluster correction.
+fn flag_refusal(inputs: &BallisticInputs) -> Option<String> {
+    if inputs.enable_coriolis && inputs.latitude.is_none() {
+        return Some(
+            "enable_coriolis needs latitude_degrees: the Coriolis deflection follows from the \
+             latitude, which has no default; add latitude_degrees (and shot_direction_degrees, \
+             else the shot is taken as due north)"
+                .to_string(),
+        );
+    }
+    if inputs.use_cluster_bc {
+        // The engine applies the cluster ladder only to a scalar BC: never beside a velocity
+        // ladder (given, or estimated under use_bc_segments) or a Mach table.
+        if inputs.use_bc_segments {
+            return Some(
+                "use_cluster_bc corrects a single BC for velocity, and use_bc_segments already \
+                 varies the BC with velocity (bc_segments_data, or the ladder estimated from the \
+                 bullet when none is given); drop use_cluster_bc or use_bc_segments"
+                    .to_string(),
+            );
+        }
+        if inputs.bc_segments.as_ref().is_some_and(|s| !s.is_empty()) {
+            return Some(
+                "use_cluster_bc corrects a single BC for velocity, and bc_segments already vary \
+                 the BC with Mach; drop use_cluster_bc or bc_segments"
+                    .to_string(),
+            );
+        }
+        if inputs.bc_type != DragModel::G7 {
+            return Some(format!(
+                "use_cluster_bc corrects a G7 BC (its ladder is fitted against the G7 curve), \
+                 and this load flies on {}; give the bullet's G7 BC with drag_model G7, or drop \
+                 use_cluster_bc",
+                inputs.bc_type
+            ));
+        }
+    }
+    None
 }
 
 /// The zero `auto_zero` flies: the rifle's zero on a level range, as the CLI's and the
@@ -639,8 +696,9 @@ fn level_range_zero(
         Error::new(
             ruby.exception_runtime_error(),
             format!(
-                "Unable to find zero angle for zero distance {}: {e}",
-                zero_distance_m / YARDS_TO_METERS
+                "Unable to find zero angle for zero distance {}: {}",
+                zero_distance_m / YARDS_TO_METERS,
+                engine_message(&e)
             ),
         )
     })?;
@@ -653,7 +711,7 @@ fn level_range_zero(
 ///
 /// `bc` comes with its `drag_model` (required: a BC is never flown without the model it was
 /// published for). A key left out flies the CLI's `trajectory` default (README "API Reference"
-/// lists each): the Miller twist, 1000 yd of range, 59 °F / 29.92 inHg / 50 % air at sea level,
+/// lists each): the Miller twist, 1000 yd of range, 59 °F / 1013.25 hPa / 50 % air at sea level,
 /// adaptive RK45. Two differ from the CLI and are kept: the bore sits at 0 with the ground
 /// 100 m below it, so the flight never stops at the ground (the CLI's bore is 60 in up and the
 /// flight stops at the ground unless `--ignore-ground-impact`), and the muzzle angle is flown
@@ -679,7 +737,7 @@ fn solve_trajectory(ruby: &magnus::Ruby, h: RHash) -> Result<RHash, Error> {
     warn_unread_shot_parts(ruby, "solve", &h)?;
     let mut inputs = build_inputs(ruby, &h)?;
     let wind = build_wind(&h)?;
-    let (atmosphere, presence) = build_atmosphere(&h, DEFAULT_PRESSURE_INHG * INHG_TO_HPA)?;
+    let (atmosphere, presence) = build_atmosphere(&h)?;
     fly_in_air(&mut inputs, &atmosphere);
     let line_of_sight_m = inputs.muzzle_height + inputs.sight_height;
 
@@ -705,7 +763,7 @@ fn solve_trajectory(ruby: &magnus::Ruby, h: RHash) -> Result<RHash, Error> {
 
     let result = solver
         .solve()
-        .map_err(|e| Error::new(ruby.exception_runtime_error(), e.to_string()))?;
+        .map_err(|e| Error::new(ruby.exception_runtime_error(), engine_message(&e)))?;
 
     let out = ruby.hash_new();
     out.aset("max_range_yards", result.max_range / YARDS_TO_METERS)?;
@@ -780,6 +838,12 @@ fn solve_trajectory(ruby: &magnus::Ruby, h: RHash) -> Result<RHash, Error> {
     if let Some(v) = result.min_pitch_damping {
         out.aset("min_pitch_damping", v)?;
     }
+    // The least damped point (engine 0.53.0): positive means the flight crossed a band where
+    // pitch damping destabilizes the bullet. This, not the minimum, is what a stability verdict
+    // reads.
+    if let Some(v) = result.max_pitch_damping {
+        out.aset("max_pitch_damping", v)?;
+    }
     if let Some(v) = result.transonic_mach {
         out.aset("transonic_mach", v)?;
     }
@@ -810,7 +874,7 @@ fn calculate_zero_angle(ruby: &magnus::Ruby, h: RHash) -> Result<RHash, Error> {
     let target_height_m =
         inputs.muzzle_height + inputs.sight_height + target_offset_in * INCHES_TO_METERS;
     let wind = build_wind(&h)?;
-    let (atmosphere, presence) = build_atmosphere(&h, DEFAULT_PRESSURE_INHG * INHG_TO_HPA)?;
+    let (atmosphere, presence) = build_atmosphere(&h)?;
     fly_in_air(&mut inputs, &atmosphere);
 
     let rad = calculate_zero_angle_with_station_presence(
@@ -824,7 +888,10 @@ fn calculate_zero_angle(ruby: &magnus::Ruby, h: RHash) -> Result<RHash, Error> {
     .map_err(|e| {
         Error::new(
             ruby.exception_runtime_error(),
-            format!("Unable to find zero angle for target distance {target_yd}: {e}"),
+            format!(
+                "Unable to find zero angle for target distance {target_yd}: {}",
+                engine_message(&e)
+            ),
         )
     })?;
 
@@ -840,7 +907,7 @@ fn calculate_zero_angle(ruby: &magnus::Ruby, h: RHash) -> Result<RHash, Error> {
 ///
 /// The geometry and air left out are the CLI's `monte-carlo`: the bore 1.5 m above the ground,
 /// the ground at 0, 59 °F / 1013.25 hPa / 50 % at sea level. An `atmosphere` hash flies as it
-/// does in `solve` (a left-out pressure is 1013.25 hPa here); the shot's `wind` hash is the base
+/// does in `solve` (a left-out pressure is 1013.25 hPa in both); the shot's `wind` hash is the base
 /// wind, as `base_wind_speed_mph` / `base_wind_direction_degrees` are (not both); `auto_zero`
 /// flies the level-range zero `solve` flies. Before 0.52.0 all three were ignored.
 /// `max_range_yards`, `time_step_seconds` and `wind_segments`, which the engine's Monte Carlo
@@ -923,7 +990,7 @@ fn monte_carlo(ruby: &magnus::Ruby, h: RHash) -> Result<RHash, Error> {
     }
     // The engine's Monte Carlo builds every trial's air from the inputs; the presence keeps a
     // reading at altitude a reading, as in `solve`.
-    let (atmosphere, presence) = build_atmosphere(&base, MONTE_CARLO_PRESSURE_HPA)?;
+    let (atmosphere, presence) = build_atmosphere(&base)?;
     fly_in_air(&mut inputs, &atmosphere);
     if opt_bool(&base, "auto_zero", false)? && inputs.muzzle_angle == 0.0 {
         let (angle, bias) = level_range_zero(ruby, &inputs, &wind, &atmosphere, presence)?;
@@ -947,7 +1014,7 @@ fn monte_carlo(ruby: &magnus::Ruby, h: RHash) -> Result<RHash, Error> {
 
     // With no atmosphere hash (no reading) this is the engine's plain `run_monte_carlo`.
     let res = run_monte_carlo_with_station_presence(inputs, wind, params, 0.0, None, presence)
-        .map_err(|e| Error::new(ruby.exception_runtime_error(), e.to_string()))?;
+        .map_err(|e| Error::new(ruby.exception_runtime_error(), engine_message(&e)))?;
 
     let out = ruby.hash_new();
     out.aset(
@@ -972,7 +1039,12 @@ fn monte_carlo(ruby: &magnus::Ruby, h: RHash) -> Result<RHash, Error> {
         positions.push(ph)?;
     }
     out.aset("impact_positions", positions)?;
-    let radius_m = opt_f64(&h, "hit_radius_inches", 0.3 * METERS_TO_INCHES)? / METERS_TO_INCHES;
+    // Left out: the engine's (and the CLI's) 0.3 m, exactly.
+    let radius_m = if h.get("hit_radius_inches").is_some() {
+        opt_f64(&h, "hit_radius_inches", 0.0)? * INCHES_TO_METERS
+    } else {
+        DEFAULT_HIT_RADIUS_M
+    };
     out.aset("hit_probability", res.hit_probability(radius_m))?;
     out.aset("num_simulations", res.ranges.len())?;
     Ok(out)

@@ -176,14 +176,16 @@ end
 fly = { "bullet_weight_grains" => 175.0, "muzzle_velocity_fps" => 2650.0,
         "bullet_diameter_inches" => 0.308, "bullet_length_inches" => 1.2,
         "sight_height_inches" => 1.5, "zero_distance_yards" => 100.0, "max_range_yards" => 700.0 }
-# Default-flight y (inches, bore frame) at 100 / 300 / 600 yd. With no atmosphere hash 0.52.0
-# flies the CLI's imperial 29.92 inHg (1013.21 hPa); 0.51.0 flew 1013.25 hPa, and given that
-# pressure the flight is still 0.51.0's to the last digit.
-v0520_y = { "G7" => [-2.592168721885326, -25.60855352656278, -119.87047863605216],
-            "G1" => [-2.5958746177448533, -25.72555089231951, -121.1408573812787] }
-v0510_y = { "G7" => [-2.5921736315909905, -25.608711497143346, -119.87216158283034],
-            "G1" => [-2.5958796839092897, -25.72571425436252, -121.1426015674443] }
-old_air = { "pressure_inhg" => 1013.25 / 33.8639 }
+# Default-flight y (inches, bore frame) at 100 / 300 / 600 yd: the CLI's `trajectory -v 2650
+# -b BC -m 175 -d 0.308 --bullet-length 1.2 --sight-height 1.5 --drag-model G --max-range 700
+# --bore-height 0 --ignore-ground-impact --full -o json` (0.53.0), to the bit. With no atmosphere
+# hash 0.53.0 flies the CLI's omitted imperial pressure, the ICAO 1013.25 hPa, exactly the air of
+# a typed 1013.25 hPa (1013.25 / 33.86388640341 inHg). 0.52.0 flew 29.92 inHg (1013.21 hPa) with
+# the rounded m/s to fps: G7 -2.592168721885326, -25.60855352656278, -119.87047863605216 and G1
+# -2.5958746177448533, -25.72555089231951, -121.1408573812787.
+v0530_y = { "G7" => [-2.592173624053044, -25.60871125461281, -119.87215899904405],
+            "G1" => [-2.595879676131623, -25.725714003561045, -121.14259888967298] }
+standard_air = { "pressure_inhg" => 1013.25 / 33.86388640341 }
 { ["G7", 0.262] => [14.8259, 96.8052], ["G1", 0.505] => [14.9266, 98.0452] }.each do |(model, bc), cli|
   load = fly.merge("drag_model" => model, "bc" => bc)
   off = BallisticsEngine.solve(load)
@@ -196,12 +198,11 @@ old_air = { "pressure_inhg" => 1013.25 / 33.8639 }
                     off["points"].map { |pt| pt["y"] } ==
                       BallisticsEngine.solve(load.merge("muzzle_angle_degrees" => 0.0))["points"].map { |pt| pt["y"] },
                     "#{model} without auto_zero the flight is the level bore it was")
-  old = BallisticsEngine.solve(load.merge("atmosphere" => old_air))
+  failures += check(BallisticsEngine.solve(load.merge("atmosphere" => standard_air))["points"] == off["points"],
+                    "#{model} no atmosphere hash flies a typed 1013.25 hPa to the bit")
   [100.0, 300.0, 600.0].each_with_index do |x, i|
-    failures += check((y_in_at(off["points"], x) - v0520_y[model][i]).abs < 1e-6,
-                      "#{model} default flight y at #{x.to_i} yd is 0.52.0's (#{v0520_y[model][i].round(4)} in)")
-    failures += check((y_in_at(old["points"], x) - v0510_y[model][i]).abs < 1e-6,
-                      "#{model} at 1013.25 hPa y at #{x.to_i} yd is 0.51.0's (#{v0510_y[model][i].round(4)} in)")
+    failures += check((y_in_at(off["points"], x) - v0530_y[model][i]).abs < 1e-6,
+                      "#{model} default flight y at #{x.to_i} yd is the CLI's (#{v0530_y[model][i].round(4)} in)")
   end
   failures += check(drop_at(on["points"], 100.0).abs < 0.01,
                     "#{model} auto_zero: drop at the 100 yd zero is #{drop_at(on['points'], 100.0).round(4)} in")

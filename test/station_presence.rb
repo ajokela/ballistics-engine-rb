@@ -79,9 +79,11 @@ failures += check(colder[0] < typed_t[0] && typed_t[0] < warmer[0],
                   "(#{colder[0]} < #{typed_t[0]} < #{warmer[0]})")
 
 # 3. Omitted values still fly the ICAO standard air, exactly as before.
+# The gem converts inHg with the exact inch of mercury, 33.86388640341 hPa (0.52.0: 33.8639).
+HPA_PER_INHG = 33.86388640341
 t_c, p_hpa = icao_station_air(ALT_FT * 0.3048)
 icao = solve_at("altitude_feet" => ALT_FT, "temperature_f" => t_c * 9.0 / 5.0 + 32.0,
-                "pressure_inhg" => p_hpa / 33.8639)
+                "pressure_inhg" => p_hpa / HPA_PER_INHG)
 failures += check(rel(omitted[0], icao[0]) < 1e-9 && (omitted[1] - icao[1]).abs < 1e-9,
                   "omitted at 5000 ft flies the ICAO standard air (#{omitted} vs #{icao})")
 nil_keys = begin
@@ -91,9 +93,16 @@ rescue TypeError => e
 end
 failures += check(nil_keys == omitted, "nil temperature_f / pressure_inhg are omitted (#{nil_keys.inspect})")
 
-# 4. At sea level nothing changes: the typed defaults equal the omitted ones.
-failures += check(solve_at("temperature_f" => 59.0, "pressure_inhg" => 29.92) == solve_at({}),
-                  "at sea level typed 59 °F / 29.92 inHg equal omitted")
+# 4. At sea level nothing changes: the typed defaults equal the omitted ones. A pressure left
+#    out is the ICAO 1013.25 hPa (29.921255579748475 inHg), as the CLI's imperial --pressure left
+#    out, from 0.53.0; 0.52.0 flew 29.92 inHg (1013.21 hPa), which is now a reading like any other.
+standard_inhg = 1013.25 / HPA_PER_INHG
+failures += check(standard_inhg * HPA_PER_INHG == 1013.25, "1013.25 hPa round-trips through inHg exactly")
+failures += check(solve_at("temperature_f" => 59.0, "pressure_inhg" => standard_inhg) == solve_at({}),
+                  "at sea level typed 59 °F / 1013.25 hPa (#{standard_inhg} inHg) equal omitted")
+failures += check(solve_at("pressure_inhg" => 29.92)[0] > solve_at({})[0],
+                  "at sea level a typed 29.92 inHg is thinner air than the omitted 1013.25 hPa " \
+                  "(#{solve_at('pressure_inhg' => 29.92)[0]} > #{solve_at({})[0]} fps)")
 
 # 5. calculate_zero_angle reads the atmosphere the same way.
 z_omitted = zero_at("altitude_feet" => ALT_FT)

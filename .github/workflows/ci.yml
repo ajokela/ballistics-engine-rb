@@ -65,3 +65,6 @@ jobs:
 
       - name: BC needs drag model test (a BC is never flown without its model)
         run: ruby test/bc_needs_drag_model.rb
+
+      - name: Engine 0.53.0 test (standard pressure, zero-crossing flags, estimated ladder, refusals)
+        run: ruby test/engine_053.rb

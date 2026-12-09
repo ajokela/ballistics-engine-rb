@@ -3,7 +3,10 @@
 # An input the binding accepts must never be answered silently wrong: a value it cannot read
 # raises, a key a function cannot honour raises, and a key a function does not read is named in
 # a warning. CLI numbers come from `ballistics <command> -v 2700 -b 0.475 -m 168 -d 0.308`
-# (0.52, commit 5e80c41), a 168 gr .308 at 2700 fps with the CLI's 2 in sight height.
+# (0.52, commit 5e80c41), a 168 gr .308 at 2700 fps with the CLI's 2 in sight height. Numbers
+# 0.53.0 moved are re-baselined from the 0.53.0 CLI (0.52.0's beside them): an omitted pressure
+# is 1013.25 hPa, not 29.92 inHg, and the drag kernels convert m/s to fps with the exact
+# 1 / 0.3048.
 
 require "ballistics_engine"
 require "stringio"
@@ -122,9 +125,12 @@ failures += check(!raises?(StandardError) {
   BallisticsEngine.monte_carlo(shear.merge(STILL, "wind_shear_model" => "LOGARITHMIC"))
 }, "calculate_zero_angle and monte_carlo take the aliases too")
 
-# 1b. ekman_spiral and custom_layers are flown (engine 0.52.0). Oracle: the CLI at engine 0.52.0,
+# 1b. ekman_spiral and custom_layers are flown (engine 0.52.0). Oracle: the CLI at engine 0.53.0,
 #     `trajectory -v 2700 -b 0.475 -m 168 -d 0.308 --angle A --max-range N --wind-speed 10
-#     --wind-direction D --ignore-ground-impact --enable-wind-shear --wind-shear-model M`.
+#     --wind-direction D --ignore-ground-impact --enable-wind-shear --wind-shear-model M` (the
+#     layers with `--wind-layer SPEED:ANGLE:HEIGHT` in place of the wind). 0.52.0's, which 0.53.0
+#     moved in the fourth decimal: logarithmic -4.6824, crosswind at latitude 45 -29.9140, one
+#     layer -4.4077, two layers -6.4038.
 def lateral(extra, angle, yards, wind_dir = 90.0)
   req = CLI_FLIGHT.merge("enable_wind_shear" => true, "muzzle_angle_degrees" => angle,
                          "max_range_yards" => yards * 1.02).merge(extra)
@@ -132,7 +138,7 @@ def lateral(extra, angle, yards, wind_dir = 90.0)
   at(BallisticsEngine.solve(req)["points"], yards, "z")
 end
 log2 = lateral({ "wind_shear_model" => "logarithmic" }, 2.0, 1200)
-failures += check(close?(log2, -4.6824, 1e-3), "2 degree shot, logarithmic is the CLI's -4.6824 yd (#{log2.round(4)})")
+failures += check(close?(log2, -4.6827, 1e-3), "2 degree shot, logarithmic is the CLI's -4.6827 yd (#{log2.round(4)})")
 [45.0, -45.0].each do |lat|
   e = lateral({ "wind_shear_model" => "ekman_spiral", "latitude_degrees" => lat }, 2.0, 1200)
   failures += check(e == log2, "flat shot: ekman_spiral at #{lat} equals logarithmic exactly (#{e.round(4)})")
@@ -145,7 +151,7 @@ failures += check(close?(lg, 0.0, 1e-6), "lofted headwind: logarithmic lateral i
 failures += check(close?(n, -1.2951, 2e-3), "lofted headwind, latitude 45: the CLI's -1.2951 yd, veering (#{n.round(4)})")
 failures += check(close?(so, 1.2951, 2e-3), "lofted headwind, latitude -45: the CLI's +1.2951 yd, backing (#{so.round(4)})")
 cn = lateral({ "wind_shear_model" => "ekman_spiral", "latitude_degrees" => 45.0 }, 10.0, 2500)
-failures += check(close?(cn, -29.9140, 5e-3), "lofted crosswind, latitude 45: the CLI's -29.9140 yd (#{cn.round(4)})")
+failures += check(close?(cn, -29.9151, 5e-3), "lofted crosswind, latitude 45: the CLI's -29.9151 yd (#{cn.round(4)})")
 [[{}, "needs the latitude"], [{ "latitude_degrees" => 3.0 }, "at least 5 degrees"],
  [{ "latitude_degrees" => -3.0 }, "at least 5 degrees"]].each do |kw, frag|
   failures += check(raises?(RuntimeError, frag) { lateral({ "wind_shear_model" => "ekman_spiral" }.merge(kw), 2.0, 1200) },
@@ -156,10 +162,10 @@ custom = ->(layers, wind_dir = nil, angle = 2.0) {
 }
 one = custom.([{ "height_feet" => 110.0, "speed_mph" => 10.0, "direction_degrees" => 90.0 }])
 const = lateral({ "enable_wind_shear" => false }, 2.0, 1200)
-failures += check(close?(one, const, 1e-6) && close?(one, -4.4077, 1e-3), "one layer equals a constant 10 mph wind, the CLI's -4.4077 yd (#{one.round(4)}, constant #{const.round(4)}, diff #{(one - const).abs})")
+failures += check(close?(one, const, 1e-6) && close?(one, -4.4080, 1e-3), "one layer equals a constant 10 mph wind, the CLI's -4.4080 yd (#{one.round(4)}, constant #{const.round(4)}, diff #{(one - const).abs})")
 two = custom.([{ "height_feet" => 0.0, "speed_mph" => 10.0, "direction_degrees" => 90.0 },
                { "height_feet" => 100.0, "speed_mph" => 20.0, "direction_degrees" => 90.0 }])
-failures += check(close?(two, -6.4038, 2e-3), "two layers (10 mph at 0 ft, 20 mph at 100 ft): the CLI's -6.4038 yd (#{two.round(4)})")
+failures += check(close?(two, -6.4041, 2e-3), "two layers (10 mph at 0 ft, 20 mph at 100 ft): the CLI's -6.4041 yd (#{two.round(4)})")
 failures += check(raises?(RuntimeError, "entered wind") { custom.(LAYERS_1, 90.0) }, "layers plus a wind are refused")
 failures += check(raises?(RuntimeError, "needs at least one wind layer") { lateral({ "wind_shear_model" => "custom_layers" }, 2.0, 1200) },
                   "custom_layers without layers is refused")
@@ -250,16 +256,18 @@ failures += check(out.empty?, "the keys each function reads draw no warning (#{o
 
 # 5. monte_carlo flies the `atmosphere` and `wind` it is given. The CLI's `monte-carlo` takes
 #    --humidity and --wind-speed / --wind-direction (not temperature, pressure or altitude):
-#    --humidity 90: mean range 405.2684594876749 m at 584.8907986841717 m/s;
-#    --wind-speed 10 --wind-direction 0: 404.6154953340794 m at 582.6005676744414 m/s.
-#    Before, both hashes were ignored: 405.17226707132073 m at 584.4921671994197 m/s.
+#    --humidity 90: mean range 405.2684624309862 m at 584.8908108752695 m/s;
+#    --wind-speed 10 --wind-direction 0: 404.61549831423355 m at 582.6005799727342 m/s; with
+#    neither, 405.17227001958867 m at 584.4921794056793 m/s. (0.52.0: 405.2684594876749 m at
+#    584.8907986841717 m/s, 404.6154953340794 m at 582.6005676744414 m/s and 405.17226707132073 m
+#    at 584.4921671994197 m/s.) Before 0.52.0 both hashes were ignored.
 def mc_m(h)
   mc = BallisticsEngine.monte_carlo(LOAD.merge(STILL).merge(h))
   [mc["ranges_yards"].first * 0.9144, mc["impact_velocities_fps"].first * 0.3048]
 end
-{ { "atmosphere" => { "humidity_percent" => 90.0 } } => [405.2684594876749, 584.8907986841717, "--humidity 90"],
-  { "wind" => { "speed_mph" => 10.0, "direction_degrees" => 0.0 } } => [404.6154953340794, 582.6005676744414, "--wind-speed 10 --wind-direction 0"],
-  { "base_wind_speed_mph" => 10.0, "base_wind_direction_degrees" => 0.0 } => [404.6154953340794, 582.6005676744414, "--wind-speed 10 --wind-direction 0"] }.each do |x, (rng, vel, flags)|
+{ { "atmosphere" => { "humidity_percent" => 90.0 } } => [405.2684624309862, 584.8908108752695, "--humidity 90"],
+  { "wind" => { "speed_mph" => 10.0, "direction_degrees" => 0.0 } } => [404.61549831423355, 582.6005799727342, "--wind-speed 10 --wind-direction 0"],
+  { "base_wind_speed_mph" => 10.0, "base_wind_direction_degrees" => 0.0 } => [404.61549831423355, 582.6005799727342, "--wind-speed 10 --wind-direction 0"] }.each do |x, (rng, vel, flags)|
   m, v = mc_m(x)
   failures += check(close?(m, rng, 1e-9) && close?(v, vel, 1e-9), "monte_carlo #{x.keys.join(' + ')} flies the CLI's #{flags} (#{m} m, #{v} m/s)")
 end
@@ -268,11 +276,11 @@ end
 air = { "atmosphere" => { "temperature_f" => 95.0, "pressure_inhg" => 25.0, "altitude_feet" => 5000.0 } }
 m_air, = mc_m(air)
 s_air = BallisticsEngine.solve(LOAD.merge(air, "muzzle_height_inches" => 1.5 / 0.0254, "ground_threshold_yards" => 0.0, "max_range_yards" => 3000.0))
-failures += check(close?(m_air, s_air["max_range_yards"] * 0.9144, 1e-9) && (m_air - 405.17226707132073).abs > 1.0,
+failures += check(close?(m_air, s_air["max_range_yards"] * 0.9144, 1e-9) && (m_air - 405.17227001958867).abs > 1.0,
                   "monte_carlo flies a 95 F / 25 inHg / 5000 ft atmosphere as solve does (#{m_air} m vs #{s_air['max_range_yards'] * 0.9144} m)")
 m_none, = mc_m({})
 m_empty, = mc_m("atmosphere" => {})
-failures += check(m_none == m_empty && close?(m_none, 405.17226707132073, 1e-9),
+failures += check(m_none == m_empty && close?(m_none, 405.17227001958867, 1e-9),
                   "monte_carlo with an empty atmosphere is the CLI's 1013.25 hPa air, the same as none")
 failures += check(raises?(ArgumentError, %(monte_carlo takes the base wind as "wind" or as 'base_wind_speed_mph', not both)) {
   mc_m("wind" => { "speed_mph" => 5.0 }, "base_wind_speed_mph" => 5.0)
@@ -294,19 +302,21 @@ end
 # 6. auto_zero solves the rifle's zero on a level range, as the CLI: Coriolis (and slope and
 #    cant) off for the zero, on for the shot. `trajectory --auto-zero 100 --ignore-ground-impact`
 #    heights at 300 / 600 yd, yards (lateral in brackets):
-#    --enable-coriolis --latitude 45 --shot-direction 90: 1.3534764698790709 (0.005557649027882152)
-#      / -0.8627013274657735 (0.024129934438969908). Before, the zero kept Coriolis on.
-#    --shooting-angle 20: 1.3892387313008088 / -0.6933721253056887 (the engine's zero search
+#    --enable-coriolis --latitude 45 --shot-direction 90: 1.3534717232031148 (0.005557667606762866)
+#      / -0.8627524062519157 (0.02413010710024839). Before 0.52.0, the zero kept Coriolis on.
+#    --shooting-angle 20: 1.3892342558657238 / -0.6934202786313239 (the engine's zero search
 #      already levelled the slope: a regression pin).
+#    0.52.0: 1.3534764698790709 (0.005557649027882152) / -0.8627013274657735 (0.024129934438969908),
+#    and 1.3892387313008088 / -0.6933721253056887.
 #    The two sides integrate the same points, so the tolerance only absorbs a last-bit difference.
 cor = BallisticsEngine.solve(CLI_FLIGHT.merge("auto_zero" => true, "enable_coriolis" => true, "latitude_degrees" => 45.0,
                                               "shot_direction_degrees" => 90.0))["points"]
-[[300.0, 1.3534764698790709, 0.005557649027882152], [600.0, -0.8627013274657735, 0.024129934438969908]].each do |yd, y, z|
+[[300.0, 1.3534717232031148, 0.005557667606762866], [600.0, -0.8627524062519157, 0.02413010710024839]].each do |yd, y, z|
   failures += check(close?(at(cor, yd, "y"), y, 1e-12) && close?(at(cor, yd, "z"), z, 1e-12),
                     "Coriolis auto_zero: height at #{yd.to_i} yd is the CLI's (#{at(cor, yd, 'y')} yd, lateral #{at(cor, yd, 'z')})")
 end
 inc = BallisticsEngine.solve(CLI_FLIGHT.merge("auto_zero" => true, "shooting_angle_degrees" => 20.0))["points"]
-[[300.0, 1.3892387313008088], [600.0, -0.6933721253056887]].each do |yd, y|
+[[300.0, 1.3892342558657238], [600.0, -0.6934202786313239]].each do |yd, y|
   failures += check(close?(at(inc, yd, "y"), y, 1e-12), "20 degree uphill auto_zero: height at #{yd.to_i} yd is the CLI's (#{at(inc, yd, 'y')} yd)")
 end
 

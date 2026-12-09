@@ -70,10 +70,10 @@ failures += check(raw.start_with?("{"), "returned String is a JSON document")
 ver = JSON.parse(raw)
 failures += check(ver["ok"] == true, "meta.version envelope is ok")
 failures += check(ver["api_version"] == 1, "envelope api_version is 1")
-failures += check(ver["engine_version"] == "0.52.0",
-                  "meta.version reports engine 0.52.0 (got #{ver["engine_version"].inspect})")
-failures += check(ver["result"]["engine_version"] == "0.52.0",
-                  "meta.version result.engine_version is 0.52.0")
+failures += check(ver["engine_version"] == "0.53.0",
+                  "meta.version reports engine 0.53.0 (got #{ver["engine_version"].inspect})")
+failures += check(ver["result"]["engine_version"] == "0.53.0",
+                  "meta.version result.engine_version is 0.53.0")
 # A binding-only release (0.51.1 on engine 0.51.0) moves the patch number alone, so compare
 # major.minor: the gem tracks the engine it links, not every patch of it.
 failures += check(BallisticsEngine::VERSION.split(".").first(2) == ver["engine_version"].split(".").first(2),
