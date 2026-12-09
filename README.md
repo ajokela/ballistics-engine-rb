@@ -2,6 +2,165 @@
 
 High-performance ballistics calculations library for Ruby, powered by Rust.
 
+## Updating to 0.53.0
+
+0.53.0 links engine 0.53.0. A pressure you leave out is the ICAO 1013.25 hPa in every
+function, as the CLI's imperial `--pressure` left out now is. Every unit conversion uses its
+exact constant. `use_bc_segments` without a ladder flies the ladder the engine estimates from
+the bullet. The sampled zero-crossing flag marks the sample nearest the crossing. And two
+flags that did nothing in some calls now raise there, as the CLI now refuses them. The
+numbers below are from runs of the released 0.52.0 gem and 0.53.0 on the Quick Start load
+(168 gr .308, G7 BC 0.223, 2650 fps, 1.5 in sight height, `auto_zero` at 100 yd, 10 mph from
+90°, 72 °F / 29.31 inHg / 50 % / 600 ft), with one key changed as stated. The changes
+`solve`, `calculate_zero_angle` and `monte_carlo` show come first; those only `bridge_call`
+reaches follow under "Engine 0.53.0". The engine's
+[CHANGELOG](https://github.com/ajokela/ballistics-engine/blob/main/CHANGELOG.md) has the rest.
+
+**What moves.**
+- **A pressure left out is 1013.25 hPa** (29.92126 inHg) in `solve` and `calculate_zero_angle`,
+  as it already was in `monte_carlo`. It was 29.92 inHg (1013.21 hPa), the CLI's old imperial
+  default, so the same shot flew different air in imperial and in metric. This is the air of no
+  `atmosphere` hash, an empty one, or one without `pressure_inhg` at sea level; above 1 m of
+  altitude a missing pressure still flies the ICAO standard air at `altitude_feet`. The Quick
+  Start load without its `atmosphere`:
+
+  | No `atmosphere` hash | 0.52.0 | 0.53.0 |
+  |---|---|---|
+  | time of flight to 1000 yd | 1.832143 s | 1.832186 s |
+  | velocity at 1000 yd | 1050.8048 fps | 1050.7823 fps |
+  | energy at 1000 yd | 411.8315 ft·lbf | 411.8139 ft·lbf |
+  | drop at 300, 600 and 1000 yd | 15.4386, 104.1110 and 444.6734 in | 15.4388, 104.1132 and 444.6913 in |
+  | wind drift at 1000 yd | -123.2117 in | -123.2193 in |
+  | `calculate_zero_angle` at 1000 yd | 46.38474 MOA | 46.38671 MOA |
+
+  `"pressure_inhg" => 29.92` flies the old air: 444.6732 in at 1000 yd, which differs from
+  0.52.0's 444.6734 by the exact inch of mercury below. The 600 yd zero lands on the same
+  angle in both, 20.498436 MOA. The Quick Start's own `atmosphere` states its pressure, so it
+  moves only by the conversions below.
+- **Every unit conversion is exact.** The gem converted inHg to hPa with 33.8639 (now
+  33.86388640341), metres to inches with 39.37007874 (now 1/0.0254) and joules to ft·lbf with
+  0.737562 (now 0.7375621493). The engine's drag converts m/s to fps with 1/0.3048, where it
+  used 3.28084. Results move in their last digits, up to about 8e-7 relative. The Quick Start
+  load reaches 1000 yd in 1.7899392 s (was 1.7899396) at 1082.27960 fps (was 1082.27930) with
+  436.87227 ft·lbf (was 436.87194), dropping 427.87851 in (was 427.87869) and drifting
+  -115.78388 in (was -115.78396); the lines the Quick Start prints do not change. A
+  `monte_carlo` trial with every spread at 0 and all three Quick Start keys ends at
+  494.065432 yd at 1775.53096 fps (was 494.065397 yd at 1775.53065 fps).
+- **`use_bc_segments` with no ladder flies the ladder the engine estimates from the bullet**,
+  in `solve`, `auto_zero`, `calculate_zero_angle` and `monte_carlo`, as the CLI's
+  `trajectory --use-bc-segments` does. With no `bc_segments_data` and no `bc_segments`, 0.52.0
+  flew the scalar BC, as if the flag were off. The Quick Start load with
+  `"use_bc_segments" => true`:
+
+  | `use_bc_segments`, no ladder | 0.52.0 | 0.53.0 |
+  |---|---|---|
+  | time of flight to 1000 yd | 1.790 s | 1.825 s |
+  | velocity at 1000 yd | 1082.28 fps | 1057.66 fps |
+  | drop at 300, 600 and 1000 yd | 15.27, 102.03 and 427.88 in | 15.34, 103.16 and 440.95 in |
+  | wind drift at 1000 yd | -115.78 in | -122.04 in |
+  | `calculate_zero_angle` at 600 yd, its `atmosphere` | 20.1627 MOA | 20.3424 MOA |
+  | `monte_carlo` level trial, every spread 0 | 431.94 yd at 1845.8 fps | 430.96 yd at 1827.5 fps |
+
+  The engine CHANGELOG's bullet (140 gr .264, G7 0.326, 2710 fps) reaches 500 yd at
+  2044.81 fps with the flag and 2051.20 fps without, the CLI's numbers to the bit. Leave the
+  flag off to fly the scalar BC. A ladder you give flies as before.
+- **The `ZeroCrossing` flag of `sampled_points` marks the sample nearest each crossing** of the
+  line of sight, as the CLI's sampled table now does. It marked the first sample past each
+  crossing. The Quick Start load sampled every 100 yd (`enable_trajectory_sampling`,
+  `sample_interval_yards` 100) flagged 100 yd (`ZeroCrossing`, `Apex`) and 200 yd, 4.26 in
+  low; it now flags 100 yd alone. Zeroed at 200 yd and flown to 500 yd, it flagged 100 yd
+  (`ZeroCrossing`, `Apex`) and 300 yd, 8.87 in low; it now flags 0 yd (`ZeroCrossing`: the
+  bullet rises through the line of sight nearer the muzzle than 100 yd), 100 yd (`Apex`) and
+  200 yd (`ZeroCrossing`), the rows of the CLI's `trajectory --auto-zero 200
+  --sample-trajectory --sample-interval 91.44`. The samples' distances, drops, drifts and
+  times move only as above.
+
+**What is new.**
+- `solve` with `enable_pitch_damping` returns `max_pitch_damping` beside `min_pitch_damping`:
+  the least damped coefficient met in flight. Above 0 the flight crossed a band where pitch
+  damping destabilizes the bullet, so this, not `min_pitch_damping`, is the one a stability
+  verdict reads. The Quick Start load: -5.0 and 1.9681. The CLI's `trajectory -v 2700 -b 0.475
+  -m 168 -d 0.308 --ignore-ground-impact --enable-pitch-damping -o json` gives 1.9770642305568413,
+  as `solve` does for the same load.
+
+**Newly erroring calls.**
+- **`enable_coriolis` without `latitude_degrees` raises `ArgumentError`** in `solve`,
+  `calculate_zero_angle` and `monte_carlo`, as the CLI's `trajectory --enable-coriolis` without
+  `--latitude` now exits 1:
+
+  ```
+  enable_coriolis needs latitude_degrees: the Coriolis deflection follows from the latitude, which has no default; add latitude_degrees (and shot_direction_degrees, else the shot is taken as due north)
+  ```
+
+  0.52.0 flew no Coriolis there: the Quick Start load with `enable_coriolis` alone dropped
+  427.879 in at 1000 yd, as without it. Add the latitude or drop the flag.
+- **`use_cluster_bc` raises `ArgumentError` where it cannot apply**, in the same three
+  functions, as the CLI's `--use-cluster-bc` now does: with a `drag_model` other than G7,
+  beside `use_bc_segments`, or beside `bc_segments`:
+
+  ```
+  use_cluster_bc corrects a G7 BC (its ladder is fitted against the G7 curve), and this load flies on G1; give the bullet's G7 BC with drag_model G7, or drop use_cluster_bc
+  use_cluster_bc corrects a single BC for velocity, and use_bc_segments already varies the BC with velocity (bc_segments_data, or the ladder estimated from the bullet when none is given); drop use_cluster_bc or use_bc_segments
+  use_cluster_bc corrects a single BC for velocity, and bc_segments already vary the BC with Mach; drop use_cluster_bc or bc_segments
+  ```
+
+  0.52.0 flew the first two without a word: on G1 the correction did nothing (the Quick Start
+  load on G1 reached 1000 yd at 788.337 fps with or without it), and beside `use_bc_segments`
+  it corrected the scalar BC while the flag did nothing (1084.699 fps, as `use_cluster_bc`
+  alone). A single G7 BC is corrected as before: 1084.6989 fps (was 1084.6986, the
+  conversions).
+- **A flight carried above the modelled atmosphere names the flight, not the temperature.** An
+  absurd muzzle velocity or wind can carry the bullet above the 84 km the engine models; that
+  still raises `RuntimeError`, with a new message in fps and mph, the CLI's words. The Quick
+  Start load launched at 30° into a 1e300 mph wind:
+
+  ```
+  0.52.0: temperature_c = 22.22222222222222: the air aloft would fall below absolute zero: from this temperature the standard lapse reaches 0 K at 187927 m above mean sea level, which this flight reaches (check the temperature and its unit)
+  0.53.0: trajectory failed: at a muzzle velocity of 2650.0 fps and a wind of 1.000e300 mph the flight leaves the modelled atmosphere, which ends 275591 ft above mean sea level (check the muzzle velocity, the wind and their units)
+  ```
+
+  `calculate_zero_angle` puts its own prefix before it (`Unable to find zero angle for target
+  distance 300: ` for a 300 yd target). Code that matched the old text should match the new.
+
+### Engine 0.53.0
+
+The gem links engine 0.53.0 (0.52.0 linked 0.52.0). These are the engine's changes only
+`bridge_call` reaches; the ones above reach every function. Numbers are from runs of the 0.52.0
+gem and this release, or are the engine CHANGELOG's own.
+
+**What moves.**
+- **A card request with no `pressure` flies 1013.25 hPa** in either `pressure_unit`; in inHg it
+  was 29.92. A Quick Start `card.range_table` (`"drag_model" => "g7"`, no wind) reads at
+  1000 yd a drop of 444.6877 in at 1050.7586 fps (was 444.6698 in at 1050.7811 fps). `true.*`
+  requests with no pressure fly 1013.25 hPa too (engine CHANGELOG).
+- **`card.range_table` reads every column from the flight through the wind.** Its drop,
+  velocity, energy and time came from a second, windless flight, so a head- or tailwind moved
+  only the wind column. The Quick Start card at 1000 yd:
+
+  | `wind_speed`, `wind_direction_deg` | 0.52.0 | 0.53.0 |
+  |---|---|---|
+  | 10 mph, 0° (head) | 444.67 in, 1050.78 fps, 1.8321 s | 450.72 in, 1035.09 fps, 1.8456 s |
+  | 20 mph, 0° (head) | 444.67 in, 1050.78 fps, 1.8321 s | 456.97 in, 1019.35 fps, 1.8595 s |
+  | 10 mph, 90° (cross) | 444.6698 in, 1050.7811 fps | 444.6913 in, 1050.7823 fps |
+- **A metric profile with no temperature or pressure is 15 °C and 1013.25 hPa** in
+  `profile.normalize` and `profile.validate`. It was read as 59 °C and 29.92 hPa, air no flight
+  can fly, so `profile.validate` answered `"valid": false` (`no such air exists`). An imperial
+  profile keeps 59 °F and 29.92 inHg.
+
+**What is new.**
+- **`solve` and the card requests read a drag model in any case.** The card requests refused
+  `"G7"` (``unknown variant `G7`, expected one of `g1`, `g7`, ...``) and `solve` refused `"g7"`.
+
+**Newly erroring calls.**
+- **`solve` answers a flight carried above the modelled atmosphere with `solve_failed`**, naming
+  the muzzle velocity and the wind in SI: `trajectory failed: at a muzzle velocity of 807.7 m/s
+  and a wind of 1.000e300 m/s the flight leaves the modelled atmosphere, which ends 84000 m
+  above mean sea level (check the muzzle velocity, the wind and their units)`. It was
+  `invalid_value` at `$.atmosphere.temperature_k`, blaming the station temperature.
+- `true.dsf`'s supersonic refusal reads `observation at Mach … is supersonic (the DSF ceiling is
+  Mach …); calibrate the muzzle velocity first, then derive DSF points at Mach … or below`; it
+  named `true.fit`.
+
 ## Updating to 0.52.0
 
 0.52.0 changes three things. A key you leave out takes the value the CLI uses when you leave
@@ -478,9 +637,10 @@ muzzle height, 0 by default), `velocity_fps`, `energy_ftlbs` and `drop_inches` (
 | `use_rk4`, `use_adaptive_rk45` | true and true: adaptive RK45, as the CLI. `use_adaptive_rk45` false is fixed-step RK4; `use_rk4` false is Euler. |
 | `wind` | no wind. In the hash, `speed_mph` 0 and `direction_degrees` 0 (wind FROM, 0 = a headwind, 90 = from the right), as the CLI's `trajectory`. |
 | `wind_segments` | none: `[[speed_mph, angle_degrees, until_yards], ...]` |
-| `atmosphere` | none, the same as `{}`: 59 °F, 29.92 inHg (absolute station pressure), 50 % humidity, 0 ft, as the CLI. See "Atmosphere readings" below. |
-| `enable_coriolis` | false; needs `latitude_degrees` (none) and takes `shot_direction_degrees` (0 = north), as the CLI |
-| `enable_advanced_effects`, `enable_magnus`, `enable_aerodynamic_jump`, `use_enhanced_spin_drift`, `use_form_factor`, `use_cluster_bc`, `enable_pitch_damping`, `enable_precession_nutation`, `enable_wind_shear` | false, as the CLI |
+| `atmosphere` | none, the same as `{}`: 59 °F, 1013.25 hPa (29.92126 inHg, absolute station pressure), 50 % humidity, 0 ft, as the CLI. See "Atmosphere readings" below. |
+| `enable_coriolis` | false; needs `latitude_degrees` (none) and takes `shot_direction_degrees` (0 = north), as the CLI. Without `latitude_degrees` it raises `ArgumentError`, as the CLI's `--enable-coriolis` without `--latitude` exits 1. |
+| `enable_advanced_effects`, `enable_magnus`, `enable_aerodynamic_jump`, `use_enhanced_spin_drift`, `use_form_factor`, `enable_pitch_damping`, `enable_precession_nutation`, `enable_wind_shear` | false, as the CLI |
+| `use_cluster_bc` | false, as the CLI. It corrects a single G7 BC for velocity: with another `drag_model`, beside `use_bc_segments` or beside `bc_segments` it raises `ArgumentError`, as the CLI's `--use-cluster-bc` exits 1. |
 | `wind_shear_model` | `"power_law"` when `enable_wind_shear` is true, `"none"` when it is false, as the CLI. A model you pass, `"none"` included, is used as given. It takes the CLI's names and aliases, in any letter case: `none`, `logarithmic`, `power_law` (`power-law`, `powerlaw`, `exponential`), `ekman_spiral` (`ekman-spiral`, `ekman`), `custom_layers` (`custom-layers`, `custom`); anything else raises `ArgumentError`. `ekman_spiral` needs `latitude_degrees` (at least 5 degrees from the equator) and `custom_layers` needs `wind_layers`, else `RuntimeError`. |
 | `use_powder_sensitivity` | false, as the CLI |
 | `powder_temp_sensitivity` | 0.54864, in **m/s per °C** (not fps per °F): 1 fps per °F, as the CLI |
@@ -491,7 +651,7 @@ muzzle height, 0 by default), `velocity_fps`, `energy_ftlbs` and `drop_inches` (
 | `tipoff_decay_distance_yards` | 50 (45.72 m; the engine's own default is 50 m). With no tip-off yaw it changes nothing. |
 | `enable_trajectory_sampling` | false, as the CLI |
 | `sample_interval_yards` | 10.94 (10 m), as the CLI |
-| `use_bc_segments` | false; `bc_segments` = `[[mach, bc], ...]` and `bc_segments_data` (see above) none, as the CLI |
+| `use_bc_segments` | false; `bc_segments` = `[[mach, bc], ...]` and `bc_segments_data` (see above) none, as the CLI. With `use_bc_segments` and neither ladder, the engine estimates a velocity BC ladder from the bullet and flies it, as the CLI's `--use-bc-segments`. |
 | `manufacturer`, `bullet_model`, `bullet_id`, `bullet_cluster` | none |
 
 The powder model reads the shot's air temperature (`atmosphere.temperature_f`, 59 °F when
@@ -501,17 +661,29 @@ left out).
 `impact_energy_ftlbs`, `points` (array of `{time, x, y, z, velocity_fps, energy_ftlbs,
 drop_inches}` — x = range, y = height on the muzzle-height scale, z = windage, in yards; see
 "Points" above). Present when enabled: `sampled_points`, `aerodynamic_jump`,
-`angular_state`, `max_yaw_angle_rad`, `max_precession_angle_rad`, `min_pitch_damping`, `transonic_mach`.
+`angular_state`, `max_yaw_angle_rad`, `max_precession_angle_rad`, `min_pitch_damping`,
+`max_pitch_damping`, `transonic_mach`.
+
+`sampled_points` (with `enable_trajectory_sampling`) is an array of `{distance_yards,
+drop_inches, wind_drift_inches, velocity_fps, energy_ftlbs, time, flags}`, one every
+`sample_interval_yards`. `flags` names what happens there: `ZeroCrossing` marks the sample
+nearest each crossing of the line of sight, `Apex` the sample highest above it, and
+`MachTransition` the samples nearest where the bullet slows through Mach 1.2 and Mach 1.0.
+
+With `enable_pitch_damping`, `min_pitch_damping` is the most damped coefficient met in flight
+and `max_pitch_damping` the least damped; a `max_pitch_damping` above 0 means the flight
+crossed a band where pitch damping destabilizes the bullet.
 
 #### Atmosphere readings
 
 A `temperature_f` or `pressure_inhg` key in the `atmosphere` hash is a reading and flies
 exactly as given, whatever its value and whatever the altitude. A real 59 °F or 29.92 inHg
 at 5000 ft flies as 59 °F or 29.92 inHg. Leave a key out (or set it to `nil`) when you have
-no reading. It then defaults to 59 °F / 29.92 inHg, and above 1 m of altitude it flies the
+no reading. It then defaults to 59 °F / 1013.25 hPa, and above 1 m of altitude it flies the
 ICAO standard air at `altitude_feet` instead (about 41 °F and 24.9 inHg at 5000 ft). No
-`atmosphere` hash at all is the same as an empty one: sea level, 59 °F, 29.92 inHg (1013.21
-hPa) and 50 %, as the CLI's imperial defaults. (Before 0.52.0 it flew 1013.25 hPa.)
+`atmosphere` hash at all is the same as an empty one: sea level, 59 °F, 1013.25 hPa (29.92126
+inHg) and 50 %, as the CLI's imperial defaults. (0.52.0 flew 29.92 inHg, 1013.21 hPa, as the
+CLI then did; before 0.52.0 it flew 1013.25 hPa. To fly 29.92 inHg, pass it.)
 
 Before engine 0.49.0 the binding could not tell the two apart. At any altitude above 1 m, a
 temperature within 0.1 °C of 15 °C (58.82 to 59.18 °F) or a pressure within 0.5 hPa of
@@ -535,8 +707,8 @@ def bridge(command, request)
 end
 
 bridge("meta.version", {})
-# => {"ok"=>true, "api_version"=>1, "engine_version"=>"0.52.0",
-#     "command"=>"meta.version", "result"=>{"engine_version"=>"0.52.0"}}
+# => {"ok"=>true, "api_version"=>1, "engine_version"=>"0.53.0",
+#     "command"=>"meta.version", "result"=>{"engine_version"=>"0.53.0"}}
 
 # Every command reachable in this build:
 bridge("meta.capabilities", {})["result"]["commands"]
@@ -581,14 +753,13 @@ flown without the model you name, so the gem answers in band, in the bridge's ow
 bridge("card.range_table", { "muzzle_velocity" => 2700.0, "ballistic_coefficient" => 0.475,
                              "mass" => 168.0, "diameter" => 0.308, "zero_distance" => 100.0,
                              "start" => 100.0, "end" => 1000.0, "step" => 100.0 })
-# => {"api_version"=>1, "engine_version"=>"0.52.0",
+# => {"api_version"=>1, "engine_version"=>"0.53.0",
 #     "error"=>{"code"=>"invalid_request", "message"=>"ballistic_coefficient 0.475 was given
 #     without drag_model; a BC means nothing without the drag model it was published for, so
 #     pass drag_model (g1, g2, g5, g6, g7, g8, gi, gs or ra4)."}, "ok"=>false}
 ```
 
-Add `"drag_model" => "g7"` (the card requests take the model in lower case) and the engine
-answers. The bridge's other commands that take a BC (`solve`, `profile.*`, `true.*`) require
+Add `"drag_model" => "g7"` (in any letter case) and the engine answers. The bridge's other commands that take a BC (`solve`, `profile.*`, `true.*`) require
 `drag_model` themselves.
 
 The `pdf` / `card.pdf` and `profile.import_a7p` commands are compiled out of this gem
@@ -628,7 +799,7 @@ as in `solve`.
 | `target_distance_yards` | none: the trials are compared where the undisturbed shot ends | none, and then no hit probability |
 | `hit_radius_inches` | 11.81 (0.3 m) | 0.3 m |
 | `muzzle_height_inches`, `ground_threshold_yards` | the bore 1.5 m (59.06 in) above the ground, the ground at 0: a trial ends where it lands | the same |
-| air | the `atmosphere` hash, read as in `solve`, except that a pressure left out is 1013.25 hPa; with no hash, 59 °F, 1013.25 hPa, 50 %, sea level | 59 °F, 1013.25 hPa, `--humidity` (50), sea level |
+| air | the `atmosphere` hash, read as in `solve`; with no hash, 59 °F, 1013.25 hPa, 50 %, sea level | 59 °F, 1013.25 hPa, `--humidity` (50), sea level |
 | `max_range_yards`, `time_step_seconds`, `wind_segments` | raise `ArgumentError`: every trial flies until it lands or reaches twice the target distance (at least 2000 m), with the engine's 0.001 s step and one base wind | no such flags |
 | seed | none: every call draws fresh randomness | none unless `--seed` |
 
