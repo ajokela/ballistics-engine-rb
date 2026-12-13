@@ -37,6 +37,36 @@ still links engine 0.53.0; these changes are the gem's own.
   `measured_supported`, a hash of `r50`, `r90`, `r95`, `r99` that is false where fewer than 10
   shots lie beyond the measured radius (R50 needs 20 trials at the plane, R90 100, R95 200, R99
   1000), in which case read the Rayleigh figure. Existing keys are unchanged.
+- **A plastic tip: `plastic_tip_length_inches`** in `solve`, `auto_zero`, `calculate_zero_angle`
+  and `monte_carlo` (see "API Reference"). A tip needs the bullet's whole length and must be
+  shorter than it; a negative, non-finite or too-long tip raises `ArgumentError`. Without the key
+  nothing moves.
+- **New `BallisticsEngine.stability(hash)`**, the CLI's `stability` command: Sg, status and the
+  slowest twists for Sg 1.5 and 1.0, with the tip applied. A 178 gr .308, 1.40 in long, 1:10,
+  2650 fps is Sg 1.73 without a tip and 2.05 with a 0.12 in tip (minimum twist for Sg 1.5 from
+  1:10.7 to 1:11.7), the integration CLI's `stability -m 178 -d 0.308 -l 1.40 -t 10 -v 2650
+  [--plastic-tip-length 0.12]` to the printed digit.
+- **A subsonic load keeps Miller's 1120 ft/s velocity factor.** Below 1120 fps the velocity
+  factor holds its 1120 fps value (Miller 2005; Courtney & Miller 2012) instead of falling with
+  the velocity. A 300 BLK 220 gr .308, 1.5 in long, 1:8 at 1000 fps is Sg 1.97 on 0.53.0 and 2.05
+  now (`stability -m 220 -d 0.308 -l 1.5 -t 8 -v 1000`), and every Sg computed from it (the
+  `stability` function, the stability the spin-drift model reads) moves for a shot slower than
+  1120 fps. Shots at or above 1120 fps do not move.
+- **`sampled_points` returns the exact crossings and flags two in one interval.** `solve` with
+  sampling returns `line_of_sight_crossings_yards`, and the `ZeroCrossing` flags mark the sample
+  nearest each exact crossing. The Quick Start-style load `bc` 0.475 G1, 168 gr, 2700 fps,
+  2 in sight, `auto_zero` at 100 yd, sampled every 100 yd to 300 yd has two crossings, 77.46 yd
+  and 99.66 yd, between the 0 and 100 yd samples: the 100 yd row reads drop 0.00 and is flagged
+  `ZeroCrossing` and `Apex`, where 0.53.0 flagged `Apex` alone (the CLI's `trajectory
+  --auto-zero 100 --max-range 300 --sample-trajectory --sample-interval 91.44` prints the same
+  rows and `Line-of-sight crossings (exact): 77.46 yd, 99.66 yd`). A flag by a change of sign
+  between two samples, the rule this gem's older text described, no longer applies.
+- **The sigma interval of the miss radii.** `dispersion` adds `rayleigh_sigma_lower_inches`,
+  `rayleigh_sigma_upper_inches` and `sigma_confidence` (0.9): the chi-square interval for the
+  Rayleigh sigma with 2(n - 1) degrees of freedom.
+- **The aerodynamic jump** the gem reports is the solver's Litz model, as before; the engine's
+  public jump helpers, which moved (the engine's 175 gr .308, 1:10, 10 mph example went from
+  0.070 to 0.477 MOA), are not exposed by this gem, so nothing here moves.
 - **A name another surface uses is ignored with the key to give.** The warning (see
   "Warnings") already named a misspelled key within two edits. It now also names the key for
   `enable_spin_drift` (`use_enhanced_spin_drift`), `muzzle_velocity` (`muzzle_velocity_fps`, in
@@ -112,11 +142,9 @@ reaches follow under "Engine 0.53.0". The engine's
   crossing. The Quick Start load sampled every 100 yd (`enable_trajectory_sampling`,
   `sample_interval_yards` 100) flagged 100 yd (`ZeroCrossing`, `Apex`) and 200 yd, 4.26 in
   low; it now flags 100 yd alone. Zeroed at 200 yd and flown to 500 yd, it flagged 100 yd
-  (`ZeroCrossing`, `Apex`) and 300 yd, 8.87 in low; it now flags 0 yd (`ZeroCrossing`: the
-  bullet rises through the line of sight nearer the muzzle than 100 yd), 100 yd (`Apex`) and
-  200 yd (`ZeroCrossing`), the rows of the CLI's `trajectory --auto-zero 200
-  --sample-trajectory --sample-interval 91.44`. The samples' distances, drops, drifts and
-  times move only as above.
+  (`ZeroCrossing`, `Apex`) and 300 yd, 8.87 in low; 0.53.0 flagged 100 yd (`ZeroCrossing`,
+  `Apex`) and 200 yd (`ZeroCrossing`); 0.54.0 flags the exact crossings, below. The samples'
+  distances, drops, drifts and times move only as above.
 
 **What is new.**
 - `solve` with `enable_pitch_damping` returns `max_pitch_damping` beside `min_pitch_damping`:
@@ -636,6 +664,16 @@ the CLI's is given.
 **Required:** `bc`, `drag_model`, `bullet_weight_grains`, `muzzle_velocity_fps`,
 `bullet_diameter_inches`, `bullet_length_inches`, `sight_height_inches`, `zero_distance_yards`.
 
+**`plastic_tip_length_inches`** (optional, 0 = no tip) is the length of a plastic tip, which is
+part of `bullet_length_inches` (the whole length, tip included). A tip applies the Courtney &
+Miller (2012) correction: the bullet's moment of inertia is that of its metal length
+`bullet_length_inches - plastic_tip_length_inches`, so its Sg rises (the spin-drift and
+yaw-of-repose physics read it, and so does `stability`). `solve`, `auto_zero`,
+`calculate_zero_angle`, `monte_carlo` and `stability` take it. A tip that is negative, not a
+number, as long as the bullet or longer, raises `ArgumentError` (`plastic_tip_length_inches =
+1.5 in with bullet_length_inches = 1.4 in: the plastic tip must be shorter than the bullet (its
+length includes the tip)`).
+
 **`bc` and `drag_model`.** A BC means nothing without the drag model it was published for, so
 the two come together: a `bc` without a `drag_model` (or with `nil`) raises `ArgumentError`
 (`bc 0.223 was given without drag_model; a BC means nothing without the drag model it was
@@ -712,6 +750,10 @@ drop_inches, wind_drift_inches, velocity_fps, energy_ftlbs, time, flags}`, one e
 `sample_interval_yards`. `flags` names what happens there: `ZeroCrossing` marks the sample
 nearest each crossing of the line of sight, `Apex` the sample highest above it, and
 `MachTransition` the samples nearest where the bullet slows through Mach 1.2 and Mach 1.0.
+With sampling, `solve` also returns `line_of_sight_crossings_yards`: the exact distances, in
+yards and ascending, where the flight crosses the line of sight. The `ZeroCrossing` flags mark the
+samples nearest them, so two crossings inside one sample interval (a zero just short of a
+sample) are both found.
 
 With `enable_pitch_damping`, `min_pitch_damping` is the most damped coefficient met in flight
 and `max_pitch_damping` the least damped; a `max_pitch_damping` above 0 means the flight
@@ -732,6 +774,30 @@ Before engine 0.49.0 the binding could not tell the two apart. At any altitude a
 temperature within 0.1 °C of 15 °C (58.82 to 59.18 °F) or a pressure within 0.5 hPa of
 1013.25 hPa (about 29.906 to 29.936 inHg) was treated as omitted and replaced with standard
 air, even when it was a real reading.
+
+### `BallisticsEngine.stability(hash) => hash`
+
+The Miller stability factor of a bullet at a twist, as the CLI's `stability` computes it.
+Required: `bullet_weight_grains`, `bullet_diameter_inches`, `bullet_length_inches` (tip
+included) and `twist_rate_inches`. Optional: `muzzle_velocity_fps` (2700, the CLI's),
+`plastic_tip_length_inches` (0) and an `atmosphere` hash of `temperature_f`, `pressure_inhg` and
+`altitude_feet` (a reading flies as given; one left out is the ICAO standard air at the altitude,
+as in `solve`; the correction is dry, so `humidity_percent` is not read and is warned about).
+
+```ruby
+BallisticsEngine.stability(
+  "bullet_weight_grains" => 178.0, "bullet_diameter_inches" => 0.308,
+  "bullet_length_inches" => 1.40, "twist_rate_inches" => 10.0, "muzzle_velocity_fps" => 2650.0,
+  "plastic_tip_length_inches" => 0.12)
+# => {"stability_factor"=>2.0496..., "status"=>"Fully Stable",
+#     "min_twist_sg_1_5_inches"=>11.689..., "min_twist_sg_1_0_inches"=>14.316...,
+#     "twist_rate_inches"=>10.0, "bullet_length_inches"=>1.4,
+#     "plastic_tip_length_inches"=>0.12, "muzzle_velocity_fps"=>2650.0}
+```
+
+`stability_factor` is not rounded (the CLI prints 2.05). `status` is "Fully Stable" from Sg 1.5,
+"Marginally Stable" from 1.0 and "UNSTABLE" below. `min_twist_sg_1_5_inches` and
+`min_twist_sg_1_0_inches` are the slowest twists that keep Sg at 1.5 and 1.0.
 
 ### `BallisticsEngine.bridge_call(request_json) => String`
 

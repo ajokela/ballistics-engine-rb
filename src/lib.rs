@@ -74,7 +74,7 @@ const WIND_SHEAR_MODELS: &[(&str, &str)] = &[
 /// Read by `build_inputs`, `build_wind` and `build_atmosphere`, so by every function.
 const SHOT_KEYS: &[&str] = &[
     "bc", "bullet_weight_grains", "muzzle_velocity_fps", "bullet_diameter_inches",
-    "bullet_length_inches", "sight_height_inches", "zero_distance_yards", "drag_model",
+    "bullet_length_inches", "plastic_tip_length_inches", "sight_height_inches", "zero_distance_yards", "drag_model",
     "shooting_angle_degrees", "azimuth_angle_degrees", "twist_rate_inches", "is_right_twist",
     "muzzle_height_inches", "target_height_inches", "ground_threshold_yards",
     "enable_aerodynamic_jump", "enable_advanced_effects", "enable_magnus", "enable_coriolis",
@@ -230,6 +230,9 @@ const KEY_ALIASES: &[(Option<&str>, &str, &str)] = &[
     (None, "caliber", "\"bullet_diameter_inches\""),
     (None, "diameter_inches", "\"bullet_diameter_inches\""),
     (None, "bullet_length", "\"bullet_length_inches\""),
+    (None, "plastic_tip_length", "\"plastic_tip_length_inches\""),
+    (None, "plastic_tip", "\"plastic_tip_length_inches\""),
+    (None, "tip_length_inches", "\"plastic_tip_length_inches\""),
     (None, "sight_height", "\"sight_height_inches\""),
     (None, "muzzle_height", "\"muzzle_height_inches\""),
     (None, "target_height", "\"target_height_inches\""),
@@ -612,6 +615,22 @@ fn resolve_wind_shear_model(h: &RHash, enable_wind_shear: bool) -> Result<String
     }
 }
 
+/// Refuse a plastic tip the engine cannot fly, by its one rule
+/// (`stability::plastic_tip_length_refusal`), raising ArgumentError in this gem's words:
+/// negative or not finite, at least as long as the bullet, or on a bullet with no length.
+fn check_plastic_tip(ruby: &Ruby, tip_inches: f64, length_inches: f64) -> Result<(), Error> {
+    match ballistics_engine::stability::plastic_tip_length_refusal(tip_inches, length_inches) {
+        Some(reason) => Err(Error::new(
+            ruby.exception_arg_error(),
+            format!(
+                "plastic_tip_length_inches = {tip_inches} in with bullet_length_inches = \
+                 {length_inches} in: {reason}"
+            ),
+        )),
+        None => Ok(()),
+    }
+}
+
 /// Build a fully-populated BallisticInputs from an imperial Ruby hash (imperial -> SI).
 /// Shared by solve, calculate_zero_angle, and monte_carlo.
 ///
@@ -643,6 +662,12 @@ fn build_inputs(ruby: &magnus::Ruby, h: &RHash) -> Result<BallisticInputs, Error
         ),
     };
 
+    let bullet_length_inches: f64 = h.fetch("bullet_length_inches")?;
+    // The plastic tip, part of the bullet's whole length (Courtney & Miller 2012): refused by the
+    // engine's one rule, in this hash's words, before any function flies or reports with it.
+    let plastic_tip_length_inches = opt_f64(h, "plastic_tip_length_inches", 0.0)?;
+    check_plastic_tip(ruby, plastic_tip_length_inches, bullet_length_inches)?;
+
     let bc_seg_data = extract_bc_segments_data(ruby, h)?;
     let enable_wind_shear = opt_bool(h, "enable_wind_shear", false)?;
     let wind_shear_model = resolve_wind_shear_model(h, enable_wind_shear)?;
@@ -652,7 +677,8 @@ fn build_inputs(ruby: &magnus::Ruby, h: &RHash) -> Result<BallisticInputs, Error
         bc_value: bc,
         bullet_diameter: bullet_diameter_inches * INCHES_TO_METERS,
         bullet_mass: bullet_weight_grains * GRAINS_TO_KG,
-        bullet_length: h.fetch::<_, f64>("bullet_length_inches")? * INCHES_TO_METERS,
+        bullet_length: bullet_length_inches * INCHES_TO_METERS,
+        plastic_tip_length: plastic_tip_length_inches * INCHES_TO_METERS,
         muzzle_velocity: muzzle_velocity_fps * FPS_TO_MPS,
         sight_height: h.fetch::<_, f64>("sight_height_inches")? * INCHES_TO_METERS,
         target_distance: h.fetch::<_, f64>("zero_distance_yards")? * YARDS_TO_METERS,
@@ -922,6 +948,16 @@ fn solve_trajectory(ruby: &magnus::Ruby, h: RHash) -> Result<RHash, Error> {
             arr.push(sh)?;
         }
         out.aset("sampled_points", arr)?;
+        // The exact distances where the flight crosses the line of sight (engine 0.54.0),
+        // ascending, which the sampled `Zero` flags mark the nearest sample to.
+        out.aset(
+            "line_of_sight_crossings_yards",
+            result
+                .line_of_sight_crossings_m
+                .iter()
+                .map(|m| m / YARDS_TO_METERS)
+                .collect::<Vec<f64>>(),
+        )?;
     }
     if let Some(aj) = &result.aerodynamic_jump {
         let jh = ruby.hash_new();
@@ -1190,6 +1226,9 @@ fn dispersion_hash(ruby: &Ruby, res: &MonteCarloResults) -> Result<Value, Error>
     out.aset("r95_inches", inches(d.r95))?;
     out.aset("r99_inches", inches(d.r99))?;
     out.aset("rayleigh_sigma_inches", inches(d.rayleigh_sigma))?;
+    out.aset("rayleigh_sigma_lower_inches", inches(d.rayleigh_sigma_lower))?;
+    out.aset("rayleigh_sigma_upper_inches", inches(d.rayleigh_sigma_upper))?;
+    out.aset("sigma_confidence", d.sigma_confidence)?;
     out.aset("rayleigh_mean_radius_inches", inches(d.rayleigh_mean_radius))?;
     out.aset("rayleigh_r50_inches", inches(d.rayleigh_r50))?;
     out.aset("rayleigh_r90_inches", inches(d.rayleigh_r90))?;
@@ -1201,6 +1240,97 @@ fn dispersion_hash(ruby: &Ruby, res: &MonteCarloResults) -> Result<Value, Error>
     }
     out.aset("measured_supported", supported)?;
     Ok(out.as_value())
+}
+
+/// Keys `stability` reads (the Miller correction is dry, so no humidity).
+const STABILITY_KEYS: &[&str] = &[
+    "bullet_weight_grains", "bullet_diameter_inches", "bullet_length_inches",
+    "plastic_tip_length_inches", "twist_rate_inches", "muzzle_velocity_fps", "atmosphere",
+];
+const STABILITY_ATMOSPHERE_KEYS: &[&str] = &["temperature_f", "pressure_inhg", "altitude_feet"];
+
+/// The slowest twist, in inches per turn, at which `inputs` (its own twist ignored) reaches
+/// `target_sg`, searched between 1 and 40 inches per turn: the CLI's `stability` bisection.
+fn twist_for_sg(inputs: &BallisticInputs, atmo: (f64, f64, f64, f64), target_sg: f64) -> f64 {
+    let (mut low, mut high) = (1.0_f64, 40.0_f64);
+    loop {
+        let mid = 0.5 * (low + high);
+        if mid <= low || mid >= high {
+            return mid;
+        }
+        let trial = BallisticInputs { twist_rate: mid, ..inputs.clone() };
+        if ballistics_engine::stability::compute_stability_coefficient(&trial, atmo) > target_sg {
+            low = mid;
+        } else {
+            high = mid;
+        }
+    }
+}
+
+/// The Miller stability factor of a bullet at a twist, as the CLI's `stability` computes it:
+/// `{"bullet_weight_grains", "bullet_diameter_inches", "bullet_length_inches", "twist_rate_inches"}`
+/// (all required; the length includes a plastic tip), `muzzle_velocity_fps` (2700, the CLI's),
+/// `plastic_tip_length_inches` (0 = none: the Courtney & Miller correction takes the metal
+/// length) and an `atmosphere` hash of `temperature_f`, `pressure_inhg` and `altitude_feet`
+/// (a reading flies as given, a left-out one is the ICAO standard air at the altitude, as
+/// `solve` flies it; humidity is not read, the correction is dry). Below 1120 ft/s the velocity
+/// factor holds its 1120 ft/s value (Miller 2005). The tip is refused as in `solve`.
+///
+/// Returns `stability_factor` (unrounded), `status` ("Fully Stable" from Sg 1.5, "Marginally
+/// Stable" from 1.0, else "UNSTABLE"), `min_twist_sg_1_5_inches`, `min_twist_sg_1_0_inches`
+/// and the inputs echoed (`twist_rate_inches`, `bullet_length_inches`,
+/// `plastic_tip_length_inches`, `muzzle_velocity_fps`).
+fn stability(ruby: &magnus::Ruby, h: RHash) -> Result<RHash, Error> {
+    warn_unread(ruby, "stability", None, &h, &[STABILITY_KEYS], None)?;
+    if let Some(Some(a)) = h.get("atmosphere").map(RHash::from_value) {
+        warn_unread(ruby, "stability", Some("\"atmosphere\""), &a, &[STABILITY_ATMOSPHERE_KEYS], None)?;
+    }
+    let weight_grains: f64 = h.fetch("bullet_weight_grains")?;
+    let diameter_inches: f64 = h.fetch("bullet_diameter_inches")?;
+    let length_inches: f64 = h.fetch("bullet_length_inches")?;
+    let twist_inches: f64 = h.fetch("twist_rate_inches")?;
+    let velocity_fps = opt_f64(&h, "muzzle_velocity_fps", 2700.0)?;
+    let tip_inches = opt_f64(&h, "plastic_tip_length_inches", 0.0)?;
+    check_plastic_tip(ruby, tip_inches, length_inches)?;
+    let (atmosphere, presence) = build_atmosphere(&h)?;
+    // The correction is dry: the air is checked dry, as the CLI checks it.
+    let dry = AtmosphericConditions { humidity: 0.0, ..atmosphere.clone() };
+    check_air(ruby, &dry, presence)?;
+    let (temperature_c, pressure_hpa) = ballistics_engine::resolve_station_conditions_with_presence(
+        atmosphere.temperature,
+        atmosphere.pressure,
+        atmosphere.altitude,
+        ballistics_engine::atmosphere::PressureReferenceMode::Absolute,
+        presence,
+    );
+    let inputs = BallisticInputs {
+        bullet_mass: weight_grains * GRAINS_TO_KG,
+        bullet_diameter: diameter_inches * INCHES_TO_METERS,
+        bullet_length: length_inches * INCHES_TO_METERS,
+        plastic_tip_length: tip_inches * INCHES_TO_METERS,
+        muzzle_velocity: velocity_fps * FPS_TO_MPS,
+        twist_rate: twist_inches,
+        ..Default::default()
+    };
+    let atmo = (atmosphere.altitude, temperature_c, pressure_hpa, 1.0);
+    let sg = ballistics_engine::stability::compute_stability_coefficient(&inputs, atmo);
+    let status = if sg >= 1.5 {
+        "Fully Stable"
+    } else if sg >= 1.0 {
+        "Marginally Stable"
+    } else {
+        "UNSTABLE"
+    };
+    let out = ruby.hash_new();
+    out.aset("stability_factor", sg)?;
+    out.aset("status", status)?;
+    out.aset("min_twist_sg_1_5_inches", twist_for_sg(&inputs, atmo, 1.5))?;
+    out.aset("min_twist_sg_1_0_inches", twist_for_sg(&inputs, atmo, 1.0))?;
+    out.aset("twist_rate_inches", twist_inches)?;
+    out.aset("bullet_length_inches", length_inches)?;
+    out.aset("plastic_tip_length_inches", tip_inches)?;
+    out.aset("muzzle_velocity_fps", velocity_fps)?;
+    Ok(out)
 }
 
 /// Raw pass-through to the engine's versioned JSON command bridge.
@@ -1285,6 +1415,7 @@ fn init(ruby: &magnus::Ruby) -> Result<(), Error> {
     module.define_module_function("solve", function!(solve_trajectory, 1))?;
     module.define_module_function("calculate_zero_angle", function!(calculate_zero_angle, 1))?;
     module.define_module_function("monte_carlo", function!(monte_carlo, 1))?;
+    module.define_module_function("stability", function!(stability, 1))?;
     module.define_module_function("bridge_call", function!(bridge_call, 1))?;
     Ok(())
 }

@@ -69,5 +69,5 @@ jobs:
       - name: Engine 0.53.0 test (standard pressure, zero-crossing flags, estimated ladder, refusals)
         run: ruby test/engine_053.rb
 
-      - name: Engine 0.54 gem test (air refusals in the caller's units, miss radii, key aliases)
+      - name: Engine 0.54 gem test (air refusals in the caller's units, miss radii, key aliases, plastic tip, stability, crossings)
         run: ruby test/engine_054.rb

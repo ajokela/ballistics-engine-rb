@@ -67,8 +67,11 @@ cli_drops = [1.9999999999999984, -1.7609179532378874, -0.00013297355755436524, 8
              23.88306787367338, 48.40340777421848]
 failures += check(sampled.map { |s| s["distance_yards"].round(6) } == [0.0, 100.0, 200.0, 300.0, 400.0, 500.0],
                   "samples every 100 yd from 0 to 500 (#{sampled.map { |s| s['distance_yards'].round(3) }.inspect})")
-failures += check(sampled.map { |s| s["flags"] } == [[], %w[ZeroCrossing Apex], ["ZeroCrossing"], [], [], []],
-                  "ZeroCrossing marks 100 and 200 yd, the samples nearest the crossings (#{sampled.map { |s| s['flags'] }.inspect})")
+# Engine 0.54.0 flags the sample nearest each EXACT crossing (37.30 yd and 200.00 yd: the CLI prints
+# `Line-of-sight crossings (exact): 37.30 yd, 200.00 yd`): 0 yd (zero), 100 yd (apex only) and 200 yd
+# (zero). 0.53.0 flagged 100 yd (zero, apex) and 200 yd.
+failures += check(sampled.map { |s| s["flags"] } == [["ZeroCrossing"], ["Apex"], ["ZeroCrossing"], [], [], []],
+                  "ZeroCrossing marks 0 and 200 yd, the samples nearest the exact crossings (#{sampled.map { |s| s['flags'] }.inspect})")
 failures += check(sampled.map { |s| s["drop_inches"] }.zip(cli_drops).all? { |got, want| close?(got, want, 1e-9) },
                   "the sampled drops are the CLI's (#{sampled.map { |s| s['drop_inches'].round(4) }.inspect})")
 
