@@ -4,9 +4,16 @@ High-performance ballistics calculations library for Ruby, powered by Rust.
 
 ## Updating to 0.54.0
 
-0.54.0 words every refusal of the shot's air in the units you gave it, adds the miss radii to
-`monte_carlo`, and names the key to give when a name from another surface is ignored. It
-still links engine 0.53.0; these changes are the gem's own.
+0.54.0 runs on engine 0.54.0. Here is what changes for this gem:
+- a refusal of the shot's air is worded in the units you gave it;
+- `monte_carlo` returns the miss radii and their sigma interval;
+- a plastic tip, and a `stability` function;
+- sampled flights return the exact zero crossings;
+- an ignored key names the key to give.
+
+Results move only where the engine's did: the Sg of a load slower than 1120 fps, and which
+samples carry the `ZeroCrossing` flag. Both are below. A zero at the very end of a sampled
+flight, which the engine found only by chance, is now always found.
 
 - **A refused atmosphere names the reading as your hash gave it.** `solve`, `auto_zero`,
   `calculate_zero_angle` and `monte_carlo` now raise `RuntimeError` with the CLI's imperial
