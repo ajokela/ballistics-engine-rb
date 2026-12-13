@@ -1,9 +1,11 @@
 use magnus::{function, prelude::*, r_hash::ForEach, Error, RArray, RHash, RString, Ruby, Symbol, Value};
 use ballistics_engine::{
-    AtmosphericConditions, BCSegmentData, BallisticInputs, BallisticsError, DragModel, MonteCarloParams,
+    AtmosphericConditions, BCSegmentData, BallisticInputs, BallisticsError, DragModel, MonteCarloParams, MonteCarloResults,
     StationAtmospherePresence, TrajectorySolver, WindConditions, DEFAULT_HIT_RADIUS_M,
     calculate_zero_angle_with_station_presence, run_monte_carlo_with_station_presence,
 };
+use ballistics_engine::atmosphere::{AirField, AirUnits};
+use ballistics_engine::cli_api::UnitSystem;
 use ballistics_engine::wind::WindSegment;
 
 // Unit conversions: the engine's exact constants, each a definition or the reciprocal of one,
@@ -137,15 +139,35 @@ fn opt_bool(h: &RHash, key: &str, default: bool) -> Result<bool, Error> {
         )),
     }
 }
-/// The message of the engine's refusal of a solve, raised as RuntimeError: the engine's own
-/// words, except for a flight carried above the modelled atmosphere (an absurd muzzle velocity
-/// or wind), which is named in this gem's units, fps, mph and feet, as the CLI's imperial
-/// `trajectory` names it (engine 0.53.0; 0.52.0 refused such a flight as air colder than
-/// absolute zero, blaming the temperature).
-fn engine_message(e: &BallisticsError) -> String {
-    match e.flight_above_atmosphere() {
-        Some(flight) => flight.message_in(true),
-        None => e.to_string(),
+/// The message of the engine's refusal of a solve, raised as RuntimeError, in this gem's units
+/// as the CLI's imperial terminal states it (fps, mph, feet, degrees Fahrenheit): a flight carried
+/// above the modelled atmosphere (an absurd muzzle velocity or wind) names its speeds in fps and
+/// mph (engine 0.53.0; 0.52.0 refused such a flight as air colder than absolute zero, blaming the
+/// temperature), and air that cannot exist aloft names `atmosphere.temperature_f` in degrees
+/// Fahrenheit and its height in feet. Any other error is the engine's own words.
+fn engine_message(e: BallisticsError) -> String {
+    e.in_terminal_words(UnitSystem::Imperial, "atmosphere.temperature_f")
+        .to_string()
+}
+
+/// The refusal of the air the `atmosphere` hash states, in the hash's own words and units
+/// (`atmosphere.temperature_f = -460 °F: ...`, `atmosphere.humidity_percent = 150: ...`), or
+/// nothing when it flies. Raised before any flight, so every function words it alike; left to the
+/// engine it named the temperature in degrees Celsius whatever unit the hash used.
+fn check_air(
+    ruby: &Ruby,
+    atmosphere: &AtmosphericConditions,
+    presence: StationAtmospherePresence,
+) -> Result<(), Error> {
+    let fields = [
+        AirField::named("atmosphere.humidity_percent"),
+        AirField::named("atmosphere.temperature_f"),
+        AirField::named("atmosphere.pressure_inhg"),
+        AirField::named("atmosphere.altitude_feet"),
+    ];
+    match atmosphere.air_refusal(presence, fields, atmosphere.humidity, AirUnits::IMPERIAL) {
+        Some(refusal) => Err(Error::new(ruby.exception_runtime_error(), refusal.to_string())),
+        None => Ok(()),
     }
 }
 
@@ -184,6 +206,91 @@ fn nearest_key(key: &str, valid: &[&[&'static str]]) -> Option<&'static str> {
         .map(|(_, k)| k)
 }
 
+/// Names a caller brings from another surface (`fast_integrate`'s and the engine's own field
+/// names, the CLI's flags, the other bindings) that no key of this gem reads, with the key that
+/// does: `(scope, name, what to give instead)`. The edit distance cannot find these (the nearest
+/// key to `enable_spin_drift` is nothing near, but the switch is `use_enhanced_spin_drift`), so a
+/// warning names the key from this table first. The scope is the sub-hash the name was found in:
+/// None for the top level.
+const KEY_ALIASES: &[(Option<&str>, &str, &str)] = &[
+    (None, "enable_spin_drift", "\"use_enhanced_spin_drift\""),
+    (None, "use_spin_drift", "\"use_enhanced_spin_drift\""),
+    (None, "enable_enhanced_spin_drift", "\"use_enhanced_spin_drift\""),
+    (None, "ballistic_coefficient", "\"bc\""),
+    (None, "bc_value", "\"bc\""),
+    (None, "bullet_mass", "\"bullet_weight_grains\""),
+    (None, "bullet_weight", "\"bullet_weight_grains\""),
+    (None, "weight_grains", "\"bullet_weight_grains\""),
+    (None, "mass_grains", "\"bullet_weight_grains\""),
+    (None, "muzzle_velocity", "\"muzzle_velocity_fps\", in feet per second"),
+    (None, "muzzle_velocity_mps", "\"muzzle_velocity_fps\", in feet per second"),
+    (None, "velocity_fps", "\"muzzle_velocity_fps\""),
+    (None, "bullet_diameter", "\"bullet_diameter_inches\""),
+    (None, "caliber_inches", "\"bullet_diameter_inches\""),
+    (None, "caliber", "\"bullet_diameter_inches\""),
+    (None, "diameter_inches", "\"bullet_diameter_inches\""),
+    (None, "bullet_length", "\"bullet_length_inches\""),
+    (None, "sight_height", "\"sight_height_inches\""),
+    (None, "muzzle_height", "\"muzzle_height_inches\""),
+    (None, "target_height", "\"target_height_inches\""),
+    (None, "zero_distance", "\"zero_distance_yards\""),
+    (None, "target_distance", "\"target_distance_yards\" for calculate_zero_angle and monte_carlo"),
+    (None, "ground_threshold", "\"ground_threshold_yards\""),
+    (None, "twist_rate", "\"twist_rate_inches\""),
+    (None, "is_twist_right", "\"is_right_twist\""),
+    (None, "right_twist", "\"is_right_twist\""),
+    (None, "shooting_angle", "\"shooting_angle_degrees\""),
+    (None, "muzzle_angle", "\"muzzle_angle_degrees\""),
+    (None, "azimuth_angle", "\"azimuth_angle_degrees\""),
+    (None, "latitude", "\"latitude_degrees\""),
+    (None, "tipoff_yaw", "\"tipoff_yaw_degrees\""),
+    (None, "tipoff_decay_distance", "\"tipoff_decay_distance_yards\""),
+    (None, "powder_temp", "\"powder_temp_f\""),
+    (None, "powder_curve_temp_c", "\"powder_curve_temp_f\""),
+    (None, "max_range", "\"max_range_yards\""),
+    (None, "time_step", "\"time_step_seconds\""),
+    (None, "sample_interval", "\"sample_interval_yards\""),
+    (None, "temperature", "\"temperature_f\" inside \"atmosphere\""),
+    (None, "temperature_f", "\"temperature_f\" inside \"atmosphere\""),
+    (None, "pressure", "\"pressure_inhg\" inside \"atmosphere\""),
+    (None, "pressure_inhg", "\"pressure_inhg\" inside \"atmosphere\""),
+    (None, "humidity", "\"humidity_percent\" inside \"atmosphere\""),
+    (None, "humidity_percent", "\"humidity_percent\" inside \"atmosphere\""),
+    (None, "altitude", "\"altitude_feet\" inside \"atmosphere\""),
+    (None, "altitude_feet", "\"altitude_feet\" inside \"atmosphere\""),
+    (None, "wind_speed", "\"speed_mph\" inside \"wind\""),
+    (None, "wind_speed_mph", "\"speed_mph\" inside \"wind\""),
+    (None, "wind_direction", "\"direction_degrees\" inside \"wind\""),
+    (None, "wind_direction_degrees", "\"direction_degrees\" inside \"wind\""),
+    (None, "wind_angle", "\"direction_degrees\" inside \"wind\""),
+    (None, "num_samples", "\"num_simulations\""),
+    (None, "num_trials", "\"num_simulations\""),
+    (None, "velocity_std_dev", "\"velocity_std_dev_fps\""),
+    (None, "angle_std_dev", "\"angle_std_dev_radians\""),
+    (None, "azimuth_std_dev", "\"azimuth_std_dev_radians\""),
+    (None, "wind_speed_std_dev", "\"wind_speed_std_dev_mph\""),
+    (None, "hit_radius", "\"hit_radius_inches\""),
+    (Some("\"wind\""), "speed", "\"speed_mph\""),
+    (Some("\"wind\""), "speed_mps", "\"speed_mph\", in miles per hour"),
+    (Some("\"wind\""), "direction", "\"direction_degrees\""),
+    (Some("\"wind\""), "angle", "\"direction_degrees\""),
+    (Some("\"atmosphere\""), "temperature", "\"temperature_f\", in degrees Fahrenheit"),
+    (Some("\"atmosphere\""), "temperature_c", "\"temperature_f\", in degrees Fahrenheit"),
+    (Some("\"atmosphere\""), "pressure", "\"pressure_inhg\", in inches of mercury"),
+    (Some("\"atmosphere\""), "pressure_hpa", "\"pressure_inhg\", in inches of mercury"),
+    (Some("\"atmosphere\""), "humidity", "\"humidity_percent\""),
+    (Some("\"atmosphere\""), "altitude", "\"altitude_feet\""),
+    (Some("\"atmosphere\""), "altitude_m", "\"altitude_feet\", in feet"),
+];
+
+/// What to give instead of `name`, from [`KEY_ALIASES`], for a key found in `scope`.
+fn alias_for(scope: Option<&str>, name: &str) -> Option<&'static str> {
+    KEY_ALIASES
+        .iter()
+        .find(|(s, n, _)| *s == scope && *n == name)
+        .map(|(_, _, instead)| *instead)
+}
+
 /// Warn (Kernel#warn) about every key of `h` that `func` does not read. `scope` names the
 /// sub-hash `h` is, if any; `hint` is added to the warning of a key that is valid elsewhere.
 fn warn_unread(
@@ -210,17 +317,23 @@ fn warn_unread(
                 Some((elsewhere, why)) if elsewhere.iter().any(|set| set.contains(&name.as_str())) => {
                     format!(" ({why})")
                 }
-                _ => match nearest_key(&name, valid) {
-                    Some(near) => format!(" (did you mean \"{near}\"?)"),
-                    None => String::new(),
+                _ => match alias_for(scope, &name) {
+                    Some(instead) => format!(" (did you mean {instead}?)"),
+                    None => match nearest_key(&name, valid) {
+                        Some(near) => format!(" (did you mean \"{near}\"?)"),
+                        None => String::new(),
+                    },
                 },
             };
             format!("BallisticsEngine.{func} ignores key \"{name}\"{place}{note}")
         } else if let Some(sym) = Symbol::from_value(k) {
             let name = sym.name()?.to_string();
-            let note = match nearest_key(&name, valid) {
-                Some(near) => format!(": did you mean \"{near}\"?"),
-                None => String::new(),
+            let note = match alias_for(scope, &name) {
+                Some(instead) => format!(": did you mean {instead}?"),
+                None => match nearest_key(&name, valid) {
+                    Some(near) => format!(": did you mean \"{near}\"?"),
+                    None => String::new(),
+                },
             };
             format!("BallisticsEngine.{func} ignores key :{name}{place} (keys are strings{note})")
         } else {
@@ -698,7 +811,7 @@ fn level_range_zero(
             format!(
                 "Unable to find zero angle for zero distance {}: {}",
                 zero_distance_m / YARDS_TO_METERS,
-                engine_message(&e)
+                engine_message(e)
             ),
         )
     })?;
@@ -738,6 +851,7 @@ fn solve_trajectory(ruby: &magnus::Ruby, h: RHash) -> Result<RHash, Error> {
     let mut inputs = build_inputs(ruby, &h)?;
     let wind = build_wind(&h)?;
     let (atmosphere, presence) = build_atmosphere(&h)?;
+    check_air(ruby, &atmosphere, presence)?;
     fly_in_air(&mut inputs, &atmosphere);
     let line_of_sight_m = inputs.muzzle_height + inputs.sight_height;
 
@@ -763,7 +877,7 @@ fn solve_trajectory(ruby: &magnus::Ruby, h: RHash) -> Result<RHash, Error> {
 
     let result = solver
         .solve()
-        .map_err(|e| Error::new(ruby.exception_runtime_error(), engine_message(&e)))?;
+        .map_err(|e| Error::new(ruby.exception_runtime_error(), engine_message(e)))?;
 
     let out = ruby.hash_new();
     out.aset("max_range_yards", result.max_range / YARDS_TO_METERS)?;
@@ -875,6 +989,7 @@ fn calculate_zero_angle(ruby: &magnus::Ruby, h: RHash) -> Result<RHash, Error> {
         inputs.muzzle_height + inputs.sight_height + target_offset_in * INCHES_TO_METERS;
     let wind = build_wind(&h)?;
     let (atmosphere, presence) = build_atmosphere(&h)?;
+    check_air(ruby, &atmosphere, presence)?;
     fly_in_air(&mut inputs, &atmosphere);
 
     let rad = calculate_zero_angle_with_station_presence(
@@ -890,7 +1005,7 @@ fn calculate_zero_angle(ruby: &magnus::Ruby, h: RHash) -> Result<RHash, Error> {
             ruby.exception_runtime_error(),
             format!(
                 "Unable to find zero angle for target distance {target_yd}: {}",
-                engine_message(&e)
+                engine_message(e)
             ),
         )
     })?;
@@ -991,6 +1106,7 @@ fn monte_carlo(ruby: &magnus::Ruby, h: RHash) -> Result<RHash, Error> {
     // The engine's Monte Carlo builds every trial's air from the inputs; the presence keeps a
     // reading at altitude a reading, as in `solve`.
     let (atmosphere, presence) = build_atmosphere(&base)?;
+    check_air(ruby, &atmosphere, presence)?;
     fly_in_air(&mut inputs, &atmosphere);
     if opt_bool(&base, "auto_zero", false)? && inputs.muzzle_angle == 0.0 {
         let (angle, bias) = level_range_zero(ruby, &inputs, &wind, &atmosphere, presence)?;
@@ -1014,7 +1130,7 @@ fn monte_carlo(ruby: &magnus::Ruby, h: RHash) -> Result<RHash, Error> {
 
     // With no atmosphere hash (no reading) this is the engine's plain `run_monte_carlo`.
     let res = run_monte_carlo_with_station_presence(inputs, wind, params, 0.0, None, presence)
-        .map_err(|e| Error::new(ruby.exception_runtime_error(), engine_message(&e)))?;
+        .map_err(|e| Error::new(ruby.exception_runtime_error(), engine_message(e)))?;
 
     let out = ruby.hash_new();
     out.aset(
@@ -1046,8 +1162,45 @@ fn monte_carlo(ruby: &magnus::Ruby, h: RHash) -> Result<RHash, Error> {
         DEFAULT_HIT_RADIUS_M
     };
     out.aset("hit_probability", res.hit_probability(radius_m))?;
+    out.aset("dispersion", dispersion_hash(ruby, &res)?)?;
     out.aset("num_simulations", res.ranges.len())?;
     Ok(out)
+}
+
+/// The miss radii of the trials that reached the target plane, about their own mean point of
+/// impact, as the CLI's `monte-carlo` prints them ("Radii about mean point of impact") and R's
+/// `monte_carlo` returns them: the engine's `MonteCarloResults::target_plane_dispersion`, in
+/// inches. nil when fewer than two trials reached the plane (the CLI's "N/A"). `n` counts the
+/// arrivals only. The measured radii (`mean_radius_inches`, `r50_inches` to `r99_inches`) are the
+/// sample's own; the Rayleigh ones fit a circular normal pattern to every shot. A measured radius
+/// whose `measured_supported` entry is false has fewer than 10 shots beyond it, and the Rayleigh
+/// figure is the better estimate of it (R50 needs 20 shots, R90 100, R95 200, R99 1000).
+fn dispersion_hash(ruby: &Ruby, res: &MonteCarloResults) -> Result<Value, Error> {
+    let Some(d) = res.target_plane_dispersion() else {
+        return Ok(ruby.qnil().as_value());
+    };
+    let inches = |m: f64| m * METERS_TO_INCHES;
+    let out = ruby.hash_new();
+    out.aset("n", d.n)?;
+    out.aset("center_lateral_inches", inches(d.center_x))?;
+    out.aset("center_vertical_inches", inches(d.center_y))?;
+    out.aset("mean_radius_inches", inches(d.mean_radius))?;
+    out.aset("r50_inches", inches(d.r50))?;
+    out.aset("r90_inches", inches(d.r90))?;
+    out.aset("r95_inches", inches(d.r95))?;
+    out.aset("r99_inches", inches(d.r99))?;
+    out.aset("rayleigh_sigma_inches", inches(d.rayleigh_sigma))?;
+    out.aset("rayleigh_mean_radius_inches", inches(d.rayleigh_mean_radius))?;
+    out.aset("rayleigh_r50_inches", inches(d.rayleigh_r50))?;
+    out.aset("rayleigh_r90_inches", inches(d.rayleigh_r90))?;
+    out.aset("rayleigh_r95_inches", inches(d.rayleigh_r95))?;
+    out.aset("rayleigh_r99_inches", inches(d.rayleigh_r99))?;
+    let supported = ruby.hash_new();
+    for (name, p) in [("r50", 0.5), ("r90", 0.9), ("r95", 0.95), ("r99", 0.99)] {
+        supported.aset(name, d.measured_is_supported(p))?;
+    }
+    out.aset("measured_supported", supported)?;
+    Ok(out.as_value())
 }
 
 /// Raw pass-through to the engine's versioned JSON command bridge.

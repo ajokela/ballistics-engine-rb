@@ -2,6 +2,49 @@
 
 High-performance ballistics calculations library for Ruby, powered by Rust.
 
+## Updating to 0.54.0
+
+0.54.0 words every refusal of the shot's air in the units you gave it, adds the miss radii to
+`monte_carlo`, and names the key to give when a name from another surface is ignored. It
+still links engine 0.53.0; these changes are the gem's own.
+
+- **A refused atmosphere names the reading as your hash gave it.** `solve`, `auto_zero`,
+  `calculate_zero_angle` and `monte_carlo` now raise `RuntimeError` with the CLI's imperial
+  words (°F, inHg, feet; humidity as the percent you gave) before flying. Through 0.53.0 the
+  engine's metric wording reached you, naming `atmosphere.temperature` in °C for a
+  `temperature_f` you never gave in °C. An `atmosphere` of `{ "temperature_f" => -460.0 }`:
+
+  ```
+  0.53.0: atmosphere.temperature = -273.33 °C: temperature must be above absolute zero (-273.15 °C)
+  0.54.0: atmosphere.temperature_f = -460 °F: temperature must be above absolute zero (-459.67 °F)
+  ```
+
+  A humidity refusal names `atmosphere.humidity_percent` (it named `atmosphere.humidity`). A negative `pressure_inhg` reads `atmosphere.pressure_inhg = -1 inHg: pressure must be greater
+  than 0` (it was `atmosphere.pressure = -33.86 hPa: ...`), and air that cannot exist aloft on
+  a high shot states the temperature in °F and the height in feet
+  (`atmosphere.temperature_f = -458 °F: the air aloft would fall below absolute zero: ... reaches
+  0 K at 468 ft above mean sea level ...`). A flight carried above the modelled atmosphere keeps
+  its words in fps and mph (see 0.53.0 below). Code that matched the old text should match the
+  new. `bridge_call` is unchanged: its wire is SI, so its refusals state m/s, °C and metres.
+- **`monte_carlo` returns `"dispersion"`: the miss radii of the trials that reached the target
+  plane**, about their own mean point of impact, in inches, as the CLI's `monte-carlo` prints
+  them ("Radii about mean point of impact") and the R package returns them. It is `nil` when
+  fewer than two trials reached the plane. Keys: `n` (arrivals only), `center_lateral_inches`,
+  `center_vertical_inches`; measured `mean_radius_inches`, `r50_inches`, `r90_inches`,
+  `r95_inches`, `r99_inches`; Rayleigh (a circular normal fitted to every shot)
+  `rayleigh_sigma_inches`, `rayleigh_mean_radius_inches`, `rayleigh_r50_inches`,
+  `rayleigh_r90_inches`, `rayleigh_r95_inches`, `rayleigh_r99_inches`; and
+  `measured_supported`, a hash of `r50`, `r90`, `r95`, `r99` that is false where fewer than 10
+  shots lie beyond the measured radius (R50 needs 20 trials at the plane, R90 100, R95 200, R99
+  1000), in which case read the Rayleigh figure. Existing keys are unchanged.
+- **A name another surface uses is ignored with the key to give.** The warning (see
+  "Warnings") already named a misspelled key within two edits. It now also names the key for
+  `enable_spin_drift` (`use_enhanced_spin_drift`), `muzzle_velocity` (`muzzle_velocity_fps`, in
+  feet per second), `bullet_mass`, `twist_rate`, `target_distance` and the other names the
+  engine, `fast_integrate`, the CLI and the other bindings use, and for a reading given at the
+  top level that belongs inside `atmosphere` or `wind` (`temperature_f`, `wind_speed`).
+  Nothing else changes: the key is still ignored.
+
 ## Updating to 0.53.0
 
 0.53.0 links engine 0.53.0. A pressure you leave out is the ICAO 1013.25 hPa in every
@@ -809,18 +852,32 @@ The spreads are this gem's own. To run the CLI's, pass `"velocity_std_dev_fps" =
 
 Returns `ranges_yards`, `impact_velocities_fps`, `impact_positions`
 (`[{vertical_inches, lateral_inches}, ...]`, each from the undisturbed shot's point at the
-target), `hit_probability` (the share of trials within `hit_radius_inches` of that point) and
-`num_simulations`.
+target), `hit_probability` (the share of trials within `hit_radius_inches` of that point),
+`num_simulations` and `dispersion`: the miss radii of the trials that reached the target plane
+about their own mean point of impact, in inches (`nil` with fewer than two arrivals).
+
+```ruby
+d = mc["dispersion"]
+d["n"]                                        # trials that reached the target plane
+d["r50_inches"], d["rayleigh_r50_inches"]     # measured and Rayleigh R50 (CEP); likewise r90, r95, r99
+d["mean_radius_inches"], d["rayleigh_sigma_inches"]
+d["measured_supported"]                       # {"r50"=>true, "r90"=>false, ...}: fewer than 10 shots
+                                              # beyond a measured radius means read its Rayleigh figure
+```
 ### Warnings
 
 Each function warns (`Kernel#warn`, on `$stderr`) once for every key in its hash that it does
 not read, and then runs as if the key were not there. The warning names the function and the
-key, and the nearest key the function does read when one is within two edits:
+key, and the nearest key the function does read when one is within two edits, or the key
+another surface's name stands for (`enable_spin_drift` is `use_enhanced_spin_drift`; a
+`temperature_f` at the top level belongs inside `atmosphere`):
 
 ```
 BallisticsEngine.solve ignores key "twist_rate_inchs" (did you mean "twist_rate_inches"?)
 BallisticsEngine.solve ignores key "temprature_f" in "atmosphere" (did you mean "temperature_f"?)
 BallisticsEngine.solve ignores key :drag_model (keys are strings: did you mean "drag_model"?)
+BallisticsEngine.solve ignores key "enable_spin_drift" (did you mean "use_enhanced_spin_drift"?)
+BallisticsEngine.solve ignores key "temperature_f" (did you mean "temperature_f" inside "atmosphere"?)
 BallisticsEngine.calculate_zero_angle ignores key "max_range_yards"
 ```
 
